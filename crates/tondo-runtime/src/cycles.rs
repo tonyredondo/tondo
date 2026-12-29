@@ -108,6 +108,21 @@ struct Registry {
 }
 
 static REGISTRY: std::sync::LazyLock<Mutex<Registry>> = std::sync::LazyLock::new(|| {
+    // On Apple systems Rust allocates a mutex or condition variable on
+    // first use. Do that before the first cell can need a collection for
+    // lack of memory. Never wait here, as the collector may already own
+    // a lock and be waiting for this registry.
+    #[cfg(target_vendor = "apple")]
+    {
+        let _busy = Busy::enter();
+        drop(COLLECTING.try_lock());
+        drop(APART.try_lock());
+        drop(DONE.try_lock());
+        CAUGHT_UP.notify_all();
+        drop(WANTED.try_lock());
+        WANT.notify_one();
+        super::tasks::prepare_collection_stop();
+    }
     Mutex::new(Registry { cells: HashMap::default(), serial: 0, created: 0, threshold: SMALLEST_THRESHOLD })
 });
 
@@ -1246,7 +1261,21 @@ mod tests {
             assert_eq!(gone(alive.clone()), alive.len(), "after room for {most}");
         }
         assert_eq!((freed[0], freed[whole]), (0, garbage.len()), "{freed:?}");
-        assert!(freed.iter().any(|&freed| freed > 0 && freed < garbage.len()), "none freed a part: {freed:?}");
+        // A collection can retry until it frees everything. Check a single
+        // pass, as on a thread that resumes Tondo code. Four slots fit two
+        // self-cycles and their edges. At most one is held, in any order.
+        let all = cells(&[&[0], &[1], &[2], &[3]]);
+        all[1..].iter().for_each(|&cell| unsafe { crate::sync::tondo_rt_sync_release(cell) });
+        MOST.store(4, Ordering::SeqCst);
+        let part = collect_then(Some(|| {}), &mut Visitor::new()).expect("no thread to wait for");
+        assert!((1..=2).contains(&part), "the first pass freed {part} of three");
+        assert_eq!((gone(0..1), gone(1..4)), (0, part));
+        assert_eq!(collect(), Some(3 - part));
+        assert_eq!((gone(0..1), gone(1..4)), (0, 3));
+        MOST.store(usize::MAX, Ordering::SeqCst);
+        unsafe { crate::sync::tondo_rt_sync_release(all[0]) };
+        assert_eq!(collect(), Some(1));
+        assert_eq!(gone(0..4), 4);
     }
 
     /// Garbage that the lists have no room for goes in one collection all the same, a

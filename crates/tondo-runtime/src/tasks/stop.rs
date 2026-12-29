@@ -473,6 +473,19 @@ pub(crate) fn leave(status: i32, tasks: Leaves) -> ! {
     if over() {
         goes_on_if_late();
     }
+    // A handler on this thread is already inside exit. musl 1.2.6
+    // faults on a recursive exit, and Rust may abort even before it.
+    // Finish our handlers as for a deadlock in one, then flush C's
+    // buffers without calling any of its remaining handlers.
+    #[cfg(target_env = "musl")]
+    if exits_here() {
+        crate::run_at_exit();
+        crate::replay::finishes(std::ptr::null_mut());
+        unsafe {
+            libc::fflush(std::ptr::null_mut());
+            libc::_exit(status)
+        }
+    }
     exits_alone();
     std::process::exit(status)
 }
@@ -697,6 +710,16 @@ fn take_turn(deadline: Instant, #[cfg(test)] registered: Option<&dyn Fn()>) -> b
     attend(true);
     STOPPING.store(true, Ordering::SeqCst);
     true
+}
+
+/// Let the first collection stop and resume the world without a first
+/// allocation for these locks, even on a thread with no memory left.
+#[cfg(target_vendor = "apple")]
+pub(crate) fn prepare_collection_stop() {
+    drop(STOPPER.try_lock());
+    drop(IN_TONDO.try_lock());
+    drop(RESUMED_LOCK.try_lock());
+    RESUMED.notify_all();
 }
 
 /// Stops every thread at its next safe point. Waiting for the previous
@@ -1054,6 +1077,35 @@ static FORKED_ATTENTION: AtomicU32 = AtomicU32::new(0);
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
+
+    /// musl refuses a second exit from a handler. Finish the runtime's
+    /// work once, flush C's output and leave the remaining C handlers alone.
+    #[cfg(target_env = "musl")]
+    #[test]
+    fn an_exit_in_a_handler_finishes_the_runtime_once() {
+        extern "C" fn pending(_: *mut u8) {
+            eprintln!("runtime cleanup");
+        }
+        extern "C" fn later() {
+            eprintln!("another C handler");
+        }
+        extern "C" fn leaves(_: *mut u8) {
+            unsafe { libc::putchar(b'Z' as i32) };
+            super::leave(4, super::Leaves::Ended)
+        }
+        let path = "tasks::stop::tests::an_exit_in_a_handler_finishes_the_runtime_once";
+        if !crate::alone_in_process(path, |status, out, err| {
+            assert_eq!(status.code(), Some(4), "{status}: {out}{err}");
+            assert!(out.ends_with('Z'), "{out}");
+            assert_eq!(err, "runtime cleanup\n");
+        }) {
+            return;
+        }
+        crate::at_exit(pending);
+        assert_eq!(unsafe { libc::atexit(later) }, 0);
+        crate::at_exit(leaves);
+        super::leave(0, super::Leaves::Ended)
+    }
 
     /// A second thread that ends the program while the first is in a handler of
     /// `exit` waits: the handler runs to its end, and the status is the first's.

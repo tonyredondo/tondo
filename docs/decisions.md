@@ -24726,3 +24726,15 @@ The value now goes once the objects are unlocked, with what a `select` left for 
 already, the panic of a task it waited for. Every other place that lets go of a value of
 the program's in a channel, a group, a join or a shared value does it with no lock held,
 which was read.
+
+## An exit from an exit handler on musl
+
+A handler of C's `exit` can call Tondo and ask to leave with a status of
+its own. Calling `exit` again on that thread faults on musl 1.2.6. Rust
+can also abort before the second call reaches C.
+
+On musl the thread already ending the process runs the runtime's remaining
+handlers once, finishes the recording, flushes C's streams and calls
+`_exit` with the requested status. This skips any remaining handlers of C,
+including on older musl linked statically. A different thread still waits
+for the first to finish. An ordinary exit still runs C's handlers.
