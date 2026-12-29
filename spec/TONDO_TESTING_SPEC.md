@@ -1810,11 +1810,16 @@ El informe JSON da en `orders`, en cada intento, cuántos órdenes probó (`trie
 fueron todos (`complete`) y en cuál falló (`failed_at`, como `at:0.2.1`), que `tondo dap`
 toma en `schedule` igual que una seed.
 
-El reloj de estas ejecuciones es propio: nadie espera. El tiempo salta al siguiente
-temporizador cuando ninguna tarea puede correr, y que venza antes es una elección
-más, de modo que un timeout que llega antes que la respuesta es un orden como
-cualquier otro. `time.now()` y `time.unixTime()` dicen ese tiempo. La red, los
-archivos y los procesos siguen siendo los reales.
+El reloj de estas ejecuciones es propio. Mientras las tareas solo esperan al tiempo o
+unas a otras, el tiempo salta al siguiente temporizador cuando ninguna puede correr, y
+que venza antes es una elección más, de modo que un timeout que llega antes que la
+respuesta de otra tarea es un orden como cualquier otro. Mientras una tarea espera lo
+que solo la máquina puede dar (la red, un proceso, la entrada, una señal, una llamada a
+C), el tiempo no salta: pasa como en la máquina, para todas las tareas, y un límite
+vence cuando vencería en una ejecución normal. Un servidor HTTP que espera a quien
+llegue no cuenta como esa espera; quien le pregunta, sí. `time.now()` y
+`time.unixTime()` dicen ese tiempo. La red, los archivos y los procesos siguen siendo
+los reales.
 
 `--schedules` es incompatible con `--repeat`, `--retry`, `--allow-flaky`,
 `--list`, `--update-snapshots` y `--workers`, y con más de una iteración sigue la política

@@ -23450,6 +23450,68 @@ gives the turn back then and orders are lost; and to answer as busy at once, whi
 program with one retry would fail on in every order.
 
 
+## The clock of an order waits for the machine
+
+Decision 574. In an order of `tondo test --schedules all` time went to the next timer once
+no task could run, also where one waited for an answer of the network. A handler that
+sleeps five seconds answered a client whose limit is 500 ms, which measured five seconds
+and took the answer, as that limit runs on the machine's clock; and a `within` of 30
+seconds around a request that is answered at once ended at its limit in the first order.
+No execution on the clock does either. Of the 119 tests of the examples, four failed so.
+
+While a task waits for what only the machine can give, the clock of the order does not
+jump. It passes as the machine's does, for every task, and a timer comes when it is due.
+
+- **It is asked of the wait and not of the limit.** The limit may be another task's than
+  the one that waits, as with a `within` over the answer of a task that asks. To make each
+  limit of the network a timer of the order would mend the first fault and not the second.
+- **The task that waits moves the count by itself** (`holds_clock`), before it gives the
+  turn away and once it has it again, and never the thread that ends its wait. Whether time
+  goes to the next timer is a choice, and the choices of an order would depend on which of
+  two threads came first. The count goes down as a task runs, after which the worker looks
+  at the clock, so nobody is owed a wake.
+- **What holds it is a wait that the machine ends**, and every wait of the runtime was
+  gone over for which it is. The machine's: the network, with a request, its answer and
+  its body, a message of gRPC or the end of a call, a WebSocket, a name looked up; a
+  process, its end and its pipes; a file, standard input and the terminal; the work of a
+  library of C, as an image's or a query's; a read or a write with a time limit of its own,
+  which the machine's clock measures; a wait for a signal of the program's own channel; and
+  a call of C, until it returns or while it is not calling back.
+- **What another task ends does not hold it**, also where it is waited for through the
+  host's futures: a channel, a lock, a job, as ever; a call of gRPC that waits for its
+  interceptors, and a server's reply that waits for its method to send the first message or
+  end; and an `io.pipe` whose two ends the tasks have. What writes to such a pipe on a
+  thread of the pool, as `gzip.writer` and `io.multiWriter`, runs on its task in an order,
+  as it does in a recording, so that the wait is the task's too.
+- **A pipe may be waited for either way**, and holds the clock only while something outside
+  of the tasks has an end of it: a child, or the body of a request or of a reply, from when
+  it is given. An end given as a task waits makes that wait hold it from then on. One given
+  back leaves the wait as it is until it ends, as a thread of the host's gives it back.
+- **A wait that goes through the machine is the machine's**, though a task is behind it: a
+  request whose handler sleeps, or whose body a task writes later. Nothing in the runtime
+  says how far the answer is, and what the test measures there is the limit of the one who
+  asks.
+- **A server that waits for who comes does not hold it.** With a server up, no test of a
+  program that has one would skip a sleep again, and nobody is waiting: who asks is, and
+  holds it. One that stops does. The limits of the server's own for a slow client are
+  passed over by a jump ([pending](pending.md)).
+- **The wait of SQLite for a lock of the program's does not hold it**, as decision 570
+  has it: another task has the lock, and time goes on for it.
+- **A file's lock that another task has** is waited for in the system, on the task's thread,
+  and in an order that wait never ended, with the clock held or not
+  ([pending](pending.md)). It counts as the machine's until it can end.
+- **A limit may still come before another task has begun to wait**, as one more order: a
+  timeout before another task's answer is an order like any other. A change of `fs.watch`
+  and a key of `cli.Terminal` come through a task of the library, so the same is true of
+  them, and that task holds the clock while it lives.
+- **A test with such a wait takes the time that it takes**, also for a sleep of another task
+  beside it. One without them takes none, as before.
+
+Refused:
+
+- **To choose among the timers as before and take the machine's time only when one of them
+  is near.** Nothing says which limit is around which wait.
+
 ## What `tondo` writes for a while is in a directory of its process alone
 
 The plan of a test, its snapshots, coverage and profiles, what a `derive` or a

@@ -160,9 +160,11 @@ lock, an `Atomic`, a channel, a shared collection.
 [The toolchain](../toolchain.md#every-order-of-a-tests-tasks) shows the
 lost update this finds in a plain run.
 
-Time is part of the order. In these runs nothing waits for the clock: it
-jumps to the next timer, and that a timer comes before an answer is one
-more order to try. This test of the [`warehouse`](../../examples/warehouse)
+Time is part of the order. While tasks wait only for time or for one
+another, nothing waits for the clock: it jumps to the next timer, and that
+a timer comes before another task's answer is one more order to try. While
+a task waits for what only the machine gives, as the network or a process,
+time passes as it does outside. This test of the [`warehouse`](../../examples/warehouse)
 example waited for a message with a timeout, to be safe:
 
 ```text

@@ -6,7 +6,7 @@
 
 use crate::array_items;
 use crate::client::{Turn, in_turn, stream_refused};
-use crate::io::{bring, wait_for};
+use crate::io::{bring, bring_held, wait_for};
 use crate::native::{self, NativeObject};
 use crate::{ArrayHeader, Str, str_bytes};
 use bytes::{Buf, Bytes, BytesMut};
@@ -1082,7 +1082,8 @@ pub extern "C" fn tondo_rt_grpc_take(object: *mut NativeObject) -> *mut NativeOb
     let Some(slot) = slot(object).filter(|_| !super::panics::alone_cannot("waits")) else {
         return std::ptr::null_mut();
     };
-    let taken = bring(async {
+    // It waits for the task of the interceptors, which holds no clock of an order.
+    let taken = bring_held(|| false, async {
         loop {
             let notified = slot.notify.notified();
             {
@@ -1386,7 +1387,8 @@ pub extern "C" fn tondo_rt_grpc_signal_set(object: *mut NativeObject) {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_grpc_signal_wait(object: *mut NativeObject) -> u8 {
     let Some(signal) = native::get::<Arc<Signal>>(object).cloned() else { return 0 };
-    let waited = bring(async move {
+    // It waits for the task of the method, which holds no clock of an order.
+    let waited = bring_held(|| false, async move {
         loop {
             let notified = signal.notify.notified();
             if signal.set.load(std::sync::atomic::Ordering::SeqCst) {

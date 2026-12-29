@@ -409,6 +409,7 @@ fn on_task<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) 
     HOST_WORK.fetch_add(1, Ordering::SeqCst);
     // A virtual clock does not move while its tasks wait on the host.
     let virtual_clock = super::clock::host_begins();
+    let _held = super::tasks::holds_clock(|| true);
     let done = Done { wait: Some(waiting.clone()), ended: ended.clone(), virtual_clock };
     let out = slot.clone();
     let handle = runtime().spawn(async move {

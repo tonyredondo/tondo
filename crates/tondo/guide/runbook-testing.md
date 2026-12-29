@@ -324,6 +324,9 @@ each night.
   that matter, and says when it tried them all.
 - Do not make a test pass by weakening it: a failing `assert` is the finding.
 - Do not sleep in a test, nor mock the clock by hand: `withVirtualTime`.
+- Do not guard another task's answer with a `within` in a test for `--schedules all`:
+  that the limit comes first is one of its orders. Put the `within` around the wait
+  itself, as around the `http.get` of the task that asks.
 - Do not write a model of code that is a state machine: `model.machine` checks
   the code itself, and cannot drift from it.
 - Do not compare printed text when a value can be compared.

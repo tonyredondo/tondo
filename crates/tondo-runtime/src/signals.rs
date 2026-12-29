@@ -803,6 +803,13 @@ pub(crate) fn listening() -> bool {
     LISTENING.load(Ordering::SeqCst)
 }
 
+/// Whether the channel is one of the program's for signals, which only the machine
+/// brings: not that of a server's wait, which is for whoever may end it.
+pub(crate) fn brings(channel: *mut ChannelObject) -> bool {
+    let of = |s: &Subscriber| s.server.is_none() && unsafe { super::tasks::channel_of(s.sender) } == channel;
+    listening() && lock().iter().any(of)
+}
+
 /// Lets go of the channels, when the program ends.
 pub(crate) fn end() {
     for subscriber in lock().drain(..) {

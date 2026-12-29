@@ -2520,8 +2520,8 @@ test aVirtualClockAndAHolderOfIt {
     )?
 }
 
-/// One statement waits first for a lock that no transaction explains, while the
-/// clock jumps an hour for another task, and then for a holder that waits
+/// One statement waits first for a lock that no transaction explains, which holds the
+/// clock of the order while another task sleeps, and then for a holder that waits
 /// for a child.
 test aWaitOfBothKinds {
     let at = newDir()
@@ -2531,7 +2531,7 @@ test aWaitOfBothKinds {
     _ = keeps.execute("INSERT INTO t VALUES (0)")?
     let waiter = spawn adds(other, 2)
     time.sleep(time.milliseconds(1))
-    time.sleep(time.hours(1))
+    time.sleep(time.milliseconds(30))
     keeps.close()
     one.transaction(
         (tx): !sql.SqlError {

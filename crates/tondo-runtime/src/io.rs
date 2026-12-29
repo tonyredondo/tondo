@@ -92,6 +92,7 @@ pub(crate) fn host<R: Send + 'static>(long: bool, job: impl FnOnce() -> R + Send
     HOST_WORK.fetch_add(1, Ordering::SeqCst);
     // A virtual clock does not move while its tasks wait on the host.
     let virtual_clock = super::clock::host_begins();
+    let _held = super::tasks::holds_clock(|| true);
     let work: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
         // Calling `job` drops what it borrows, before the task goes on.
         let value = job();
@@ -140,6 +141,7 @@ pub(crate) fn host_cancellable<R: Send + 'static>(
     let (slot, waiting) = (result.clone(), wait.clone());
     HOST_WORK.fetch_add(1, Ordering::SeqCst);
     let virtual_clock = super::clock::host_begins();
+    let _held = super::tasks::holds_clock(|| true);
     submit(
         Box::new(move || {
             let value = job();
@@ -202,6 +204,7 @@ pub(crate) fn host_stopped<R: Send + 'static>(
     let (slot, waiting) = (ending.clone(), wait.clone());
     HOST_WORK.fetch_add(1, Ordering::SeqCst);
     let virtual_clock = super::clock::host_begins();
+    let _held = super::tasks::holds_clock(|| true);
     submit(
         Box::new(move || {
             let value = job();
@@ -240,13 +243,18 @@ pub(crate) fn host_stopped<R: Send + 'static>(
 /// polls without holding its worker until the future's waker notifies it;
 /// `None` when the task is cancelled first, which drops the future.
 pub(crate) fn wait_for<T>(future: impl std::future::Future<Output = T>) -> Option<T> {
-    wait_in(true, future)
+    wait_in(true, || true, future)
 }
 
 /// `wait_for`, for a call that brings something or takes a turn: `None`, with
 /// nothing begun, in a task that is to stop (`tasks::refused`). What only gives
 /// something out waits without it, as it goes on while there is room.
 pub(crate) fn bring<T>(future: impl std::future::Future<Output = T>) -> Option<T> {
+    bring_held(|| true, future)
+}
+
+/// `bring`, which holds the clock of an order while `holds` says so (`wait_in`).
+pub(crate) fn bring_held<T>(holds: impl Fn() -> bool, future: impl std::future::Future<Output = T>) -> Option<T> {
     // Built before the task is asked, not in the first poll, which takes what
     // is there: a cancel that came as it was built would not be seen. Not for a
     // task that is to stop already.
@@ -256,7 +264,7 @@ pub(crate) fn bring<T>(future: impl std::future::Future<Output = T>) -> Option<T
         }
         super::http::runtime();
     }
-    if super::tasks::refused() { None } else { wait_for(future) }
+    if super::tasks::refused() { None } else { wait_in(true, holds, future) }
 }
 
 /// The failure of a read that is not made (`tasks::refused`), which the check
@@ -264,8 +272,9 @@ pub(crate) fn bring<T>(future: impl std::future::Future<Output = T>) -> Option<T
 const REFUSED: i64 = 3;
 
 /// `wait_for`, polling in the runtime's context or, where the future needs
-/// none, as our sockets' readiness, without entering it each time.
-fn wait_in<T>(context: bool, future: impl std::future::Future<Output = T>) -> Option<T> {
+/// none, as our sockets' readiness, without entering it each time. `holds` says each
+/// time that it parks whether that holds the clock of an order.
+fn wait_in<T>(context: bool, holds: impl Fn() -> bool, future: impl std::future::Future<Output = T>) -> Option<T> {
     use std::task::{Poll, Waker};
     crate::cycles::none_collecting("a future is waited for");
     if current().is_null() {
@@ -293,7 +302,9 @@ fn wait_in<T>(context: bool, future: impl std::future::Future<Output = T>) -> Op
         HOST_WORK.fetch_add(1, Ordering::SeqCst);
         // A virtual clock does not move while its tasks wait on the host.
         let virtual_clock = super::clock::host_begins();
+        let held = super::tasks::holds_clock(&holds);
         let woken = wait.block();
+        drop(held);
         super::clock::host_ended(virtual_clock);
         HOST_WORK.fetch_sub(1, Ordering::SeqCst);
         // A task cancelled since its wake stops too, before another poll or
@@ -1935,7 +1946,7 @@ pub(crate) fn run_until<R: Send + 'static>(
         Mode::Host => host(false, move || op(&mut shared.state())),
         // Such a stream may be over a pipe, which the task then waits for with
         // the stream held, on the one worker there is.
-        Mode::Long if super::replay::on() && !current().is_null() => in_turn(stream, || op(&mut shared.state())),
+        Mode::Long if one_at_a_time(stream) && !current().is_null() => in_turn(stream, || op(&mut shared.state())),
         Mode::Long => host(true, move || op(&mut shared.state())),
         // A host that polls the runtime's futures reads off the thread of a
         // C host, where `wait_in` would poll them.
@@ -1988,7 +1999,14 @@ fn ends_in_place() -> bool {
     ROOM.load(Ordering::Relaxed) != 0
 }
 
-/// Who uses each `Mode::Long` stream of a recorded run that a task is at: the
+/// Whether a task runs what a `Mode::Long` stream does itself: in a recorded run, and
+/// in an order of the tasks where the stream is over a pipe, whose other end is a
+/// task's, so that the wait is the task's there too and not a thread's of the pool.
+fn one_at_a_time(stream: *mut StreamObject) -> bool {
+    super::replay::on() || super::tasks::deterministic() && unsafe { &(*stream).pipes }.any()
+}
+
+/// Who uses each `Mode::Long` stream that a task is at (`one_at_a_time`): the
 /// waits of those that come after it, the first first.
 #[allow(clippy::type_complexity)]
 static TURNS: Mutex<Vec<(usize, VecDeque<Arc<Wait>>)>> = Mutex::new(Vec::new());
@@ -2077,13 +2095,13 @@ fn ready<R: Send + 'static>(
         // context to wait for.
         let context = deadline.is_some() || !matches!(blocked, Ready::Socket(_));
         super::tasks::stalls::here(super::tasks::stalls::Point::Tried);
-        // A pipe counts the tasks that wait for it alone. With a deadline the host's
-        // clock ends the wait too, and outside of a task nobody asks what it waits for.
-        let blocked = match blocked {
-            Ready::Pipe(Some(until)) if deadline.is_none() && !current().is_null() => until.wait(true),
-            blocked => blocked,
+        // A pipe holds the clock of an order for its tasks itself. With a deadline the
+        // host's clock ends the wait, and outside of a task nobody asks.
+        let (holds, blocked) = match blocked {
+            Ready::Pipe(Some(until)) if deadline.is_none() && !current().is_null() => (false, until.wait(true)),
+            blocked => (true, blocked),
         };
-        let waited = wait_in(context, async move {
+        let waited = wait_in(context, || holds, async move {
             match deadline {
                 Some(at) => tokio::time::timeout_at(at.into(), blocked).await.is_ok(),
                 None => {
@@ -2509,6 +2527,7 @@ pub(crate) fn wait_for_closes() {
     HOST_WORK.fetch_add(1, Ordering::SeqCst);
     // A virtual clock does not move while its tasks wait on the host.
     let virtual_clock = super::clock::host_begins();
+    let _held = super::tasks::holds_clock(|| true);
     wait.block_fully();
     super::clock::host_ended(virtual_clock);
     super::tasks::host_work_ended();

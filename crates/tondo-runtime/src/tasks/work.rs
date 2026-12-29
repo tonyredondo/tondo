@@ -468,7 +468,10 @@ fn work_loop(main: bool, until: Option<&Until>, seeks: Option<usize>) -> Option<
                     own.domain.store(here, Ordering::Relaxed);
                 }
                 // The monitor sleeps until the first timer, where there is one.
-                let timer = exploring().and(queue.timers.peek().map(|t| t.at));
+                // In a run given its choices one is left only while its clock is held,
+                // and is of that clock, which is ahead.
+                let ahead = Duration::from_nanos(ahead());
+                let timer = exploring().and(queue.timers.peek()).and_then(|t| t.at.checked_sub(ahead));
                 let mut next = timer.into_iter().chain(patience::first(&queue)).min();
                 // A worker that looks for tasks looks again in a moment at
                 // those that wait for less, and goes on looking.

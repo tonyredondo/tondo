@@ -686,6 +686,7 @@ pub unsafe extern "C" fn tondo_rt_channel_receive(channel: *mut ChannelObject, o
         let mut waiter = Waiter::new(Arc::as_ptr(&wait), 0, out);
         c.receiving.push(&mut waiter);
         unlock(&c.lock);
+        let _held = holds_clock(|| crate::signals::brings(channel));
         if blocked_in(RECEIVING, channel as usize, || wait.block_on_task()) == CANCELLED {
             lock(&c.lock);
             c.receiving.remove(&mut waiter);
@@ -1057,7 +1058,10 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
             }
         }
         unlock_all(locks);
+        let brings = |case: &Case| case.kind == RECEIVE && crate::signals::brings(case.handle as *mut ChannelObject);
+        let held = holds_clock(|| cases.iter().any(brings));
         let won = blocked_in(SELECT, counted(cases), || wait.block_on_task());
+        drop(held);
         // Leave every queue the wait is still in.
         lock_all(locks);
         for (index, case) in cases.iter().enumerate() {

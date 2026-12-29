@@ -5,6 +5,7 @@
 
 use super::io::{Host, Mode, Ready, StreamObject, retain, run, stream, stream_over, tondo_rt_stream_release};
 use super::native::{self, NativeObject};
+use super::tasks::{ClockHeld, holds_clock};
 use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -31,6 +32,19 @@ struct Flow {
     /// How many tasks wait for it, which somebody outside may end while it is given,
     /// and otherwise another task alone, as at a channel.
     tasks: usize,
+    /// The clock of an order, held for each of those that waits, or began to, while it
+    /// is given. A wait goes on holding it once the last end is given back, which a
+    /// thread of the host's does: whether time passes is a choice of the order.
+    held: Vec<ClockHeld>,
+}
+
+impl Flow {
+    /// While something outside has an end, the tasks that wait hold the clock from now on.
+    fn holds(&mut self) {
+        if self.given > 0 {
+            self.held.resize_with(self.tasks, || holds_clock(|| true));
+        }
+    }
 }
 
 impl Pipe {
@@ -69,7 +83,9 @@ impl Pipe {
     }
 
     fn is_given(&self) {
-        self.flow().given += 1;
+        let mut flow = self.flow();
+        flow.given += 1;
+        flow.holds();
     }
 
     fn is_given_back(&self) {
@@ -86,12 +102,14 @@ struct Waits<'a>(&'a Pipe);
 impl<'a> Waits<'a> {
     fn begins(pipe: &'a Pipe, flow: &mut Flow) -> Waits<'a> {
         flow.tasks += 1;
+        flow.holds();
         Waits(pipe)
     }
 
     /// Its task goes on.
     fn left(flow: &mut Flow) {
         flow.tasks -= 1;
+        flow.held.truncate(flow.tasks);
     }
 
     /// The same, with the pipe's lock held.
@@ -129,6 +147,11 @@ pub(crate) struct Pipes(Option<Arc<Pipe>>);
 const _: () = assert!(size_of::<Pipes>() == size_of::<usize>());
 
 impl Pipes {
+    /// Whether it is over any.
+    pub(crate) fn any(&self) -> bool {
+        self.0.is_some()
+    }
+
     fn all(&self) -> &[Arc<Pipe>] {
         match &self.0 {
             None => &[],
@@ -404,6 +427,8 @@ mod tests {
             let flow = pipe.flow();
             (flow.given, flow.tasks)
         };
+        // Those that hold the clock of an order: from when it is given, until they end.
+        let held = || pipe.flow().held.len();
         let waits = |of_a_task| {
             let mut wait = Box::pin(pipe.clone().until(|flow, _| !flow.bytes.is_empty(), of_a_task));
             assert!(wait.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
@@ -413,11 +438,11 @@ mod tests {
         assert_eq!(counts(), (0, 1));
         // One of somebody outside, who was given an end, is no task's.
         let outside = waits(false);
-        assert_eq!(counts(), (0, 1));
+        assert_eq!((counts(), held()), ((0, 1), 0));
         let body = super::super::http::Source::new(retain(writer));
-        assert_eq!(counts(), (1, 1));
+        assert_eq!((counts(), held()), ((1, 1), 1));
         let second = waits(true);
-        assert_eq!(counts(), (1, 2));
+        assert_eq!((counts(), held()), ((1, 2), 2));
         let unpacks = unsafe { super::super::compress::tondo_rt_unpack_reader(reader, 0) };
         let packs = unsafe { super::super::compress::tondo_rt_pack_writer(writer, 0, 6) };
         // Over the pipe twice, and it is given and given back as many times.
@@ -427,7 +452,7 @@ mod tests {
         drop((body, second, outside));
         assert_eq!(counts(), (4, 1));
         drop(given);
-        assert_eq!(counts(), (0, 1));
+        assert_eq!((counts(), held()), ((0, 1), 1));
         // A close that others make, as of what a poll let go, and none over no pipe.
         let closing = super::super::io::Closing::begins(&[packs as usize]);
         let discards = unsafe { super::super::io::tondo_rt_io_discard(std::ptr::null_mut()) };
@@ -437,7 +462,7 @@ mod tests {
         assert!(first.as_mut().poll(nobody).is_ready());
         assert_eq!(counts(), (1, 0));
         drop((closing, first));
-        assert_eq!(counts(), (0, 0));
+        assert_eq!((counts(), held()), ((0, 0), 0));
         // The reader that closes leaves no bytes to those who still hold a stream over
         // the pipe, nor does a writer after it.
         assert_eq!(pipe.flow().bytes.len(), 1);

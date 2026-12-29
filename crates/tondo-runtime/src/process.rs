@@ -346,6 +346,7 @@ impl Reaped {
             }
             waiting.push(wait.clone());
         }
+        let _held = super::tasks::holds_clock(|| true);
         wait.block_fully();
     }
 }
