@@ -74,7 +74,7 @@ impl<'a> Checker<'a> {
                         let widened = self.types.union(&[channel, error]);
                         let result = self.types.intern(TyKind::Result(cx.result, widened));
                         let members = self.types.members(widened).unwrap_or_default().to_vec();
-                        if members.iter().any(|&m| self.types.param(m).is_some()) {
+                        if self.no_union(&members) {
                             let message = format!(
                                 "`?` would propagate {} but the function fails with {}. {}",
                                 self.display(error),

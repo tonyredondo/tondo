@@ -906,7 +906,11 @@ impl Parser<'_> {
         // The declaration starts after its annotations, as tools show it.
         let start = self.span();
         let annotated = !annotations.is_empty() || !uses.is_empty();
-        if annotated && !matches!(self.tok(), Tok::Kw(Kw::Pub | Kw::Extern | Kw::Fn | Kw::Type | Kw::Enum | Kw::Unsafe))
+        if annotated
+            && !matches!(
+                self.tok(),
+                Tok::Kw(Kw::Pub | Kw::Extern | Kw::Fn | Kw::Type | Kw::Enum | Kw::Trait | Kw::Unsafe)
+            )
         {
             return self.expected("a declaration after the annotation");
         }

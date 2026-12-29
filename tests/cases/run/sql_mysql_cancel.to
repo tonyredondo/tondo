@@ -1,0 +1,376 @@
+// A cancel or a deadline drops the connection. Ask the server to end it
+// only by the number and attribute of that session. Never send the request
+// for a completed statement, a cursor that closed or a server that went away.
+import std.encoding
+import std.net
+import std.sql
+import std.sync
+import std.time
+
+type Server = {
+    listener: net.Listener
+    // What the server got, with the number of its connection.
+    log: sync.Mutex[Array[String]]
+    // The word each connection gave at login.
+    known: sync.Mutex[Array[String]]
+    // Whether it takes the attributes of a connection.
+    attributes: Bool
+    missing: Bool
+    // Told as a statement goes on without an answer.
+    waited: fn()
+}
+
+// A statement that never ends. As MySQL, which reads no other command while
+// one runs, it leaves what comes without an answer.
+fn Server.runs(self, stream: net.Stream) {
+    (self.waited)()
+    for take(stream, 1).isSome() {}
+}
+
+fn little(value: Int, count: Int): Array[Byte] {
+    var out: Array[Byte] = []
+    for index in 0..count {
+        out.push(Byte(UInt8.wrapping(value >> (index * 8))))
+    }
+    out
+}
+
+fn packet(sequence: Int, body: Array[Byte]): Array[Byte] {
+    little(body.length(), 3).concat(little(sequence, 1)).concat(body)
+}
+
+// The next `count` bytes, or none as the client goes.
+fn take(stream: net.Stream, count: Int): Array[Byte]? {
+    var out: Array[Byte] = []
+    for out.length() < count {
+        match stream.read(count - out.length()) {
+            ok(some(bytes)) => out.extend(bytes)
+            _ => return none
+        }
+    }
+    out
+}
+
+// The next packet, or none as the client goes.
+fn received(stream: net.Stream): Array[Byte]? {
+    let head = take(stream, 4)?
+    take(stream, Int(head[0]) + Int(head[1]) * 256)?
+}
+
+fn greeting(connection: Int, attributes: Bool): Array[Byte] {
+    let more = if attributes { 0x100000 } else { 0 }
+    let capabilities = 0x200 | 0x2000 | 0x8000 | 0x10000 | 0x80000 | more
+    little(10, 1)
+        .concat("8.4.0\0".bytes())
+        .concat(little(connection, 4))
+        .concat("abcdefgh\0".bytes())
+        .concat(little(capabilities & 0xffff, 2))
+        .concat(bytesOf([45, 2, 0]))
+        .concat(little(capabilities >> 16, 2))
+        .concat(little(21, 1))
+        .concat(bytesOf([0]).repeat(10))
+        .concat("ijklmnopqrst\0mysql_native_password\0".bytes())
+}
+
+fn bytesOf(values: Array[Int]): Array[Byte] {
+    values.map(value => Byte(UInt8.wrapping(value)))
+}
+
+// The word that a connection gave last in its attributes, if it gave any.
+fn wordOf(login: Array[Byte]): String {
+    let name = encoding.hexEncode("\u{5}tondo ".bytes())
+    match encoding.hexEncode(login).splitOnce(name) {
+        some((_, word)) => String.fromBytes(encoding.hexDecode(word) ?? []) ?? "?"
+        none => ""
+    }
+}
+
+// Match the entire condition. A fallback to a number or a port alone
+// could end a different session behind a proxy.
+fn Server.ending(self, text: String): String {
+    for (index, word) in self.known.get().iter().enumerate() {
+        let id = index + 1
+        let expected =
+            "SET @tondo = (SELECT processlist_id FROM performance_schema.session_account_connect_attrs WHERE processlist_id = {id} AND attr_name = 'tondo' AND attr_value = '{word}'); KILL @tondo"
+        if word.length() == 32 and text == expected {
+            return "end {id}"
+        }
+    }
+    "end what? {text}"
+}
+
+const Done: Array[Byte] = [
+    Byte(0u8),
+    Byte(0u8),
+    Byte(0u8),
+    Byte(2u8),
+    Byte(0u8),
+    Byte(0u8),
+    Byte(0u8),
+]
+
+// As `Done`, with another result after it.
+const More: Array[Byte] = [
+    Byte(0u8),
+    Byte(0u8),
+    Byte(0u8),
+    Byte(10u8),
+    Byte(0u8),
+    Byte(0u8),
+    Byte(0u8),
+]
+
+// A plain query or the request to interrupt one. False drops the stream.
+fn Server.query(self, stream: net.Stream, text: String, say: fn(String)): Bool ! net.NetError {
+    if text.startsWith("SET @") {
+        say(self.ending(text))
+        // A server can accept the attribute at login but have no matching
+        // session at the time of the request. It then refuses the KILL.
+        let error = bytesOf([255, 70, 4]).concat("#HY000Unknown thread".bytes())
+        let last = if self.missing { error } else { Done }
+        stream.writeBytes(packet(1, More).concat(packet(2, last)))?
+        return true
+    }
+    say(text)
+    match text {
+        "WAITS" => self.runs(stream)
+        "UPDATE t SET v = 1" => {
+            say("applied")
+            self.runs(stream)
+        }
+        "LOST" => return false
+        _ => stream.writeBytes(packet(1, Done))?
+    }
+    true
+}
+
+// Opening a cursor returns the metadata for its one column.
+fn openCursor(stream: net.Stream): !net.NetError {
+    let column = bytesOf([0, 0, 0, 0, 1])
+        .concat("n".bytes())
+        .concat(bytesOf([0, 12, 45, 0, 4, 0, 0, 0, 253, 0, 0, 0, 0, 0]))
+    stream.writeBytes(
+        packet(1, bytesOf([1]))
+            .concat(packet(2, column))
+            .concat(packet(3, bytesOf([254, 0, 0, 0x42, 0]))),
+    )?
+}
+
+fn greet(server: Server, stream: net.Stream, connection: Int): !net.NetError {
+    stream.writeBytes(packet(0, greeting(connection, server.attributes)))?
+    let word = wordOf(received(stream) ?? [])
+    server.known.update(all => all.push(word))
+    stream.writeBytes(packet(2, Done))?
+}
+
+fn serve(server: Server, stream: net.Stream, connection: Int): !net.NetError {
+    let say = (what: String) { server.log.update(all => all.push("{connection}: {what}")) }
+    greet(server, stream, connection)?
+    // How many rows the query under way gives before it stops answering.
+    var rows = 0
+    for {
+        let command = match received(stream) {
+            some(found) => found
+            none => {
+                say("gone")
+                return
+            }
+        }
+        let text = String.fromBytes(command.slice(1, command.length()) ?? []) ?? ""
+        match Int(command[0]) {
+            1 => {
+                say("end")
+                return
+            }
+            3 => if not server.query(stream, text, say)? {
+                return
+            }
+            // A statement to prepare, with a column told as it runs.
+            22 => {
+                rows = if text.contains("SLOW") { 1 } else { 1000 }
+                stream.writeBytes(packet(1, bytesOf([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])))?
+            }
+            // It opens a cursor.
+            23 => {
+                say("query")
+                openCursor(stream)?
+            }
+            // A row each time.
+            28 => if rows > 0 {
+                rows -= 1
+                stream.writeBytes(
+                    packet(1, bytesOf([0, 0, 1]).concat("7".bytes())).concat(
+                        packet(2, bytesOf([254, 0, 0, 0x42, 0])),
+                    ),
+                )?
+            } else {
+                server.runs(stream)
+            }
+            26 => {
+                say("close")
+                stream.writeBytes(packet(1, Done))?
+            }
+            _ => {}
+        }
+    }
+}
+
+fn accepts(server: Server) {
+    var served = Group[!net.NetError]()
+    var connection = 0
+    for {
+        match server.listener.accept() {
+            ok(stream) => {
+                connection += 1
+                served.add(spawn serve(server, stream, connection))
+            }
+            err(_) => break
+        }
+    }
+    _ = served.wait()
+}
+
+// What a server got from `work`, which is told of each statement that waits.
+fn got(
+    work: fn(sql.Database, Receiver[Unit]),
+    attributes: Bool = true,
+    missing: Bool = false,
+): Array[String] ! (net.NetError | sql.SqlError) {
+    let (waiting, told) = channel[Unit](8)
+    let nothing: Array[String] = []
+    let nobody: Array[String] = []
+    let teller = sync.Mutex(waiting)
+    let server = Server {
+        listener: net.listen("127.0.0.1", 0)?
+        log: sync.Mutex(nothing)
+        known: sync.Mutex(nobody)
+        attributes
+        missing
+        waited: () => teller.update(
+            (one) {
+                _ = one.send(())
+            },
+        )
+    }
+    let accepting = spawn accepts(server)
+    let port = server.listener.address().port
+    let db = sql.open("mysql://ada@127.0.0.1:{port}/app", connections: 1)?
+    work(db, told)
+    db.close()
+    server.listener.close()
+    accepting.wait()
+    server.log.get()
+}
+
+fn reads(db: sql.Database, query: String, leaves: Bool) {
+    match db.rows[String](sql.raw(query)) {
+        ok(rows) => for row in rows {
+            assert(row == ok("7"), "{row}")
+            if leaves {
+                break
+            }
+        }
+        err(error) => panic("{error}")
+    }
+}
+
+// The other connection says goodbye, and the first, which waits, only goes.
+// Which of the two the server sees first depends on its tasks.
+fn cut(log: Array[String], before: Array[String]) {
+    let count = before.length()
+    assert((log.slice(0, count) ?? []) == before, "{log}")
+    assert(log.get(count) == "2: end 1", "{log}")
+    let after = (log.slice(count + 1, log.length()) ?? []).sorted()
+    assert(after == ["1: gone", "2: end"], "{log}")
+}
+
+fn main(): !(net.NetError | sql.SqlError) {
+    let waits = (db: sql.Database, told: Receiver[Unit]) {
+        let job = spawn db.execute("WAITS")
+        _ = told.receive()
+        job.cancel()
+    }
+    cut(got(waits)?, ["1: WAITS"])
+    // A refusal must never lead to a retry by number alone.
+    cut(got(waits, missing: true)?, ["1: WAITS"])
+    // Without an attribute, discard the connection and use a new one.
+    // The server can apply a write before the caller sees a cancellation.
+    let unknown =
+        got(
+            (db, told) {
+                let job = spawn db.execute("UPDATE t SET v = 1")
+                _ = told.receive()
+                job.cancel()
+                assert(db.execute("AFTER").isOk())
+            },
+            attributes: false,
+        )?
+    assert(unknown.first() == "1: UPDATE t SET v = 1", "{unknown}")
+    let rest = (unknown.slice(1, unknown.length()) ?? []).sorted()
+    assert(rest == ["1: applied", "1: gone", "2: AFTER", "2: end"], "{unknown}")
+
+    let transaction =
+        got(
+            (db, told) {
+                let job =
+                    spawn db.transaction(
+                        (tx): !sql.SqlError {
+                            _ = tx.execute("WAITS")?
+                        },
+                    )
+                _ = told.receive()
+                job.cancel()
+            },
+        )?
+    cut(transaction, ["1: BEGIN", "1: WAITS"])
+
+    // The deadline is far enough for the statement to reach the server.
+    let late =
+        got(
+            (db, _) {
+                _ = db.execute("FIRST")
+                assert((within time.milliseconds(500) { db.execute("WAITS").isOk() }).isErr())
+            },
+        )?
+    cut(late, ["1: FIRST", "1: WAITS"])
+
+    // Between two rows of a query too.
+    let rows =
+        got(
+            (db, told) {
+                let job = spawn reads(db, "SELECT n FROM SLOW", false)
+                _ = told.receive()
+                job.cancel()
+            },
+        )?
+    cut(rows, ["1: query"])
+
+    // A loop that was left closes its cursor, and the connection goes on.
+    let left =
+        got(
+            (db, _) {
+                reads(db, "SELECT n", true)
+                _ = db.execute("AFTER")
+            },
+        )?
+    assert(left == ["1: query", "1: close", "1: AFTER", "1: end"], "{left}")
+
+    // One that is left while the server looks for the next row waits for it as
+    // long as a cleanup may, and is then ended.
+    let busy =
+        got(
+            (db, told) {
+                for row in db.rows[String]("SELECT n FROM SLOW") ?? panic("no rows") {
+                    assert(row == ok("7"), "{row}")
+                    _ = told.receive()
+                    break
+                }
+            },
+        )?
+    cut(busy, ["1: query"])
+
+    let lost = got((db, _) => assert(db.execute("LOST").isErr()))?
+    assert(lost == ["1: LOST"], "{lost}")
+}
+
+// expect-exit: 0

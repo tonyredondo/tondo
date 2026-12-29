@@ -169,9 +169,9 @@ pub type Order = {
     change: Int = 0
     @protobuf.Field(N1, name: T1)
     far: Int = 0
-    @protobuf.Field(encoding: Often, name: "later", 6)
+    @protobuf.Field(6, encoding: Often, name: "later")
     after: Int = 0
-    @protobuf.Field(7, name: "last", protobuf.Encoding.ZigZag)
+    @protobuf.Field(7, protobuf.Encoding.ZigZag, name: "last")
     between: Int = 0
 }
 

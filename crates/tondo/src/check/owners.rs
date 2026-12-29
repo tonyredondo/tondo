@@ -502,6 +502,7 @@ impl<'a> Checker<'a> {
                 for (member, &ty) in members.iter().zip(&types) {
                     self.check_union_member(ty, &types, member.span);
                 }
+                self.check_union_apart(members, &types);
                 self.types.union(&types)
             }
             ast::TypeKind::Tuple(items) => {
@@ -594,9 +595,67 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// No two members of a union may be one type for some of its type
+    /// parameters (9.5), as `Array[A]` and `Array[Int]`: a `match` would take
+    /// one for the other. Those of a union among them are looked at where it
+    /// is written.
+    fn check_union_apart(&mut self, written: &[ast::TypeExpr], types: &[Ty]) {
+        if written.first().is_some_and(|first| self.sources.file_of(first.span.start).derived()) {
+            return;
+        }
+        let flat = |ty: &Ty| self.types.members(*ty).map_or(vec![*ty], <[Ty]>::to_vec);
+        let parts: Vec<Vec<Ty>> = types.iter().map(flat).collect();
+        for (at, later) in parts.iter().enumerate().skip(1) {
+            let earlier = parts[..at].iter().flatten();
+            let mut pairs = earlier.flat_map(|&one| later.iter().map(move |&other| (one, other)));
+            let Some((one, other, when)) =
+                pairs.find_map(|(one, other)| Some((one, other, self.one_type(one, other)?)))
+            else {
+                continue;
+            };
+            let when: Vec<String> =
+                when.iter().map(|&(param, ty)| format!("{} is {}", self.display(param), self.display(ty))).collect();
+            let message = format!(
+                "{} and {} are one type when {}, so a union cannot have both: a `match` could not tell them apart. Declare an enum with a variant for each",
+                self.display(one),
+                self.display(other),
+                when.join(" and "),
+            );
+            self.diags.error("E1102", written[at].span, message);
+        }
+    }
+
+    /// What the type parameters of `one` and `other`, two members of a union,
+    /// are when both are one type; `None` when they never are. One that is a
+    /// type parameter alone has its own error.
+    fn one_type(&self, one: Ty, other: Ty) -> Option<Vec<(Ty, Ty)>> {
+        if one == other || [one, other].iter().any(|&ty| self.types.param(ty).is_some()) {
+            return None;
+        }
+        let mut vars = Vec::new();
+        [one, other].iter().for_each(|&ty| self.types.params_in(ty, &mut vars));
+        let mut map = HashMap::new();
+        let same = self.types.unify_both(one, other, &vars, &mut map);
+        let mut when = Vec::new();
+        for var in vars {
+            if let Some(ty) = map.remove(&var) {
+                when.push((var, ty));
+            }
+        }
+        same.then_some(when)
+    }
+
+    /// Whether a union of these members, which nobody wrote, cannot be: one is
+    /// a type parameter, or two may be one type.
+    pub(super) fn no_union(&self, members: &[Ty]) -> bool {
+        members.iter().enumerate().any(|(at, &one)| {
+            self.types.param(one).is_some() || members[..at].iter().any(|&other| self.one_type(one, other).is_some())
+        })
+    }
+
     /// What to write for an `error` that reaches a function that fails with
-    /// `declared`, whose errors would be `members`, a union with a type
-    /// parameter among them (9.5): an enum, and how the error becomes one of it.
+    /// `declared`, whose errors would be `members`, which are no union (9.5):
+    /// an enum, and how the error becomes one of it.
     pub(super) fn enum_instead(&self, declared: &[Ty], members: &[Ty], error: Ty, at: Span) -> String {
         let parts = self.types.members(error).unwrap_or(std::slice::from_ref(&error));
         let part = parts.iter().copied().find(|&ty| self.types.param(ty).is_some()).unwrap_or(parts[0]);

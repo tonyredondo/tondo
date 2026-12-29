@@ -45,6 +45,40 @@ pub fn atMost[T: Ordered + Display](path: String, value: T, bound: T): __seriali
     if value.compare(bound) > 0 { broken(path, "must be at most {bound}") } else { none }
 }
 
+/// `@validate.Min` compared as a `Float`: of a type with no order, of a bound
+/// that is no value of the field's type, or of a field described by hand.
+pub fn atLeastAsFloat(
+    path: String,
+    value: __reflect.Value,
+    bound: Float,
+): __serialization.Violation? {
+    let text = "{value}"
+    if asFloat(text).compare(bound) < 0 {
+        broken(path, "must be at least {boundAs(text, bound)}")
+    } else {
+        none
+    }
+}
+
+/// `@validate.Max` compared as a `Float`.
+pub fn atMostAsFloat(path: String, value: __reflect.Value, bound: Float): __serialization.Violation? {
+    let text = "{value}"
+    if asFloat(text).compare(bound) > 0 {
+        broken(path, "must be at most {boundAs(text, bound)}")
+    } else {
+        none
+    }
+}
+
+fn asFloat(text: String): Float {
+    Float.parse(text) ?? 0.0
+}
+
+/// A bound as a value shown as `text` would be: whole, when that is.
+fn boundAs(text: String, bound: Float): String {
+    if text.contains(".") { "{bound}" } else { "{bound}".removeSuffix(".0") }
+}
+
 /// The description of a field of the type `T` with its bounds, as `Decode`
 /// compares them: those of its annotations are `Float`s, which are not each
 /// value of `T`. The code the compiler writes for a type calls it.

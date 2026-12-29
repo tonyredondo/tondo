@@ -45,6 +45,13 @@ files for other targets. It skips dot names, symbolic links, `target/` and
 `vendor/`. An empty directory succeeds. `--check` fails if any file needs
 formatting. `--compact` also accepts `-r` and leaves the files untouched.
 
+When `tondo fmt` sorts imports, the file's opening comment stays at the
+top even without a blank line. A `// tondo: allow` directive and the
+comments between it and its import move with that import, even across
+blank lines. A comment inside an
+expression or declaration header that no list or block takes goes above
+the smallest unit that contains it.
+
 Every diagnostic says what to write. `tondo check --json` gives them as
 data, with spans and, for many, `fixes` as edits; `safe` ones are what
 `tondo fix` applies.

@@ -1539,6 +1539,7 @@ impl Types {
 
     /// Whether `a` and `b` become equal for some binding of the parameters
     /// in `vars` on either side; decides overlapping implementations (12.6).
+    /// None binds a parameter to a type that holds it, which no type equals.
     pub fn unify_both(&self, a: Ty, b: Ty, vars: &[Ty], map: &mut HashMap<Ty, Ty>) -> bool {
         let resolve = |mut ty: Ty, map: &HashMap<Ty, Ty>| {
             while let Some(&next) = map.get(&ty) {
@@ -1550,15 +1551,35 @@ impl Types {
         if a == b {
             return true;
         }
-        if vars.contains(&a) {
-            map.insert(a, b);
-            return true;
-        }
-        if vars.contains(&b) {
-            map.insert(b, a);
-            return true;
+        for (var, ty) in [(a, b), (b, a)] {
+            if vars.contains(&var) {
+                let free = !self.holds(ty, var, map);
+                if free {
+                    map.insert(var, ty);
+                }
+                return free;
+            }
         }
         self.same_shape(a, b, &mut |types, x, y| types.unify_both(x, y, vars, map))
+    }
+
+    /// Whether `ty` mentions `param`, itself or by what `map` binds.
+    fn holds(&self, ty: Ty, param: Ty, map: &HashMap<Ty, Ty>) -> bool {
+        let (mut open, mut seen) = (vec![ty], Vec::new());
+        while let Some(ty) = open.pop() {
+            let mut mentioned = Vec::new();
+            self.params_in(ty, &mut mentioned);
+            for one in mentioned {
+                if one == param {
+                    return true;
+                }
+                if !seen.contains(&one) {
+                    seen.push(one);
+                    open.extend(map.get(&one));
+                }
+            }
+        }
+        false
     }
 
     /// Whether `a` and `b` have the same outer constructor and `each` holds

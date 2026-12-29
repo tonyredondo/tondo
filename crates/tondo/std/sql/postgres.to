@@ -32,9 +32,6 @@ type Postgres = {
     freed: __sync.Mutex[Array[String]]
     idle: __sync.Mutex[Bool]
     ended: __sync.Atomic[Bool]
-    /// Whether a statement was given to the server and neither answered nor
-    /// failed, as one that a cancel or a deadline cut.
-    halfway: __sync.Atomic[Bool]
 }
 
 /// A statement the server prepared: its name, the types of its parameters
@@ -56,7 +53,7 @@ const KeptStatements: Int = 512
 
 fn connectPostgres(url: String): Connection ! SqlError {
     let settings = settingsOf(url, 5432)?
-    let plain = reached(settings)?
+    let plain = reached(settings, settings.host)?
     let server = plain.remoteAddress()
     var stream = plain
     var exposed = settings.exposed(plain)
@@ -77,7 +74,6 @@ fn connectPostgres(url: String): Connection ! SqlError {
         freed: __sync.Mutex(names)
         idle: __sync.Mutex(true)
         ended: __sync.Atomic(false)
-        halfway: __sync.Atomic(false)
     }
     let key = match session.start(settings, exposed) {
         ok(key) => key
@@ -87,49 +83,21 @@ fn connectPostgres(url: String): Connection ! SqlError {
         }
     }
     session = session with { wire: session.wire.opened() }
-    Connection {
-        run: (statement): Outcome ! SqlError {
-            session.halfway.store(true)
-            let outcome = session.run(statement)
-            session.halfway.store(false)
-            outcome?
-        }
+    let connection = Connection {
+        run: (statement): Outcome ! SqlError { session.run(statement)? }
         close: () {
             defer session.wire.close()
-            // A server that gave no key has nothing to be asked with.
-            if session.halfway.load() and not key.isEmpty() {
-                _ = stopStatement(server, settings, sealed, key)
-            } else {
-                _ = session.wire.send(framed('X', []))
-            }
+            _ = session.wire.send(framed('X', []))
         }
-        rows: (statement): Cursor ! SqlError {
-            session.halfway.store(true)
-            let opened = session.rows(statement)
-            session.halfway.store(opened.isOk())
-            let cursor = opened?
-            cursor with {
-                next: (): Array[Array[Value]] ! SqlError {
-                    let rows = (cursor.next)()
-                    // The connection failed by itself.
-                    if rows.err().map(error => error.kind == ErrorKind.Connection) ?? false {
-                        session.halfway.store(false)
-                    }
-                    rows?
-                }
-                close: (): !SqlError {
-                    let closed = (cursor.close)()
-                    let broke = closed.err().map(error => error.kind == ErrorKind.Connection)
-                    if not (broke ?? false) {
-                        session.halfway.store(false)
-                    }
-                    closed?
-                }
-            }
-        }
+        rows: (statement): Cursor ! SqlError { session.rows(statement)? }
         left: () => session.left()
         holds: () => not session.idle.get()
     }
+    stopping(
+        connection,
+        session.wire,
+        (): !SqlError { stopStatement(server, settings, sealed, key)? },
+    )
 }
 
 /// Whether the server offers TLS: SSLRequest, 1234 5679, which it answers with
@@ -153,11 +121,12 @@ fn stopStatement(
     sealed: Bool,
     key: Array[Byte],
 ): !SqlError {
-    let again = settings.renewed(__time.seconds(1))
-    let plain = match __net.connect(server.ip, server.port, timeout: again.opening.left()?) {
-        ok(stream) => stream
-        err(error) => fail again.opening.failed(error)
+    // A server that gave no key has nothing to be asked with.
+    if key.isEmpty() {
+        return
     }
+    let again = settings.renewed(__time.seconds(1))
+    let plain = reached(again, server.ip)?
     var wire = Wire.of(plain, again.opening)
     defer wire.close()
     if sealed {

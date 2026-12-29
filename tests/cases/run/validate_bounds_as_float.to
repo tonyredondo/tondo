@@ -1,0 +1,152 @@
+// A bound that `json.decode` would refuse, in a type that is not decoded, is
+// compared as a `Float` wherever `validate.check` asks it (standard library
+// 14.35): in a generic type, also in one given a type with no `Reflect`, and
+// on a `priv` field. A fraction is written as a `Decimal` only of `std.math`.
+
+import std.console
+import std.math
+import std.reflect
+import std.validate
+
+const Most: Float = 2.5
+
+/// A number with no order, called as one of `std.math`.
+pub type Decimal = {
+    halves: Int
+}
+
+impl Display for Decimal {
+    fn display(self): String {
+        "{Float(self.halves) / 2.0}"
+    }
+}
+
+impl Additive for Decimal {
+    fn zero(): Self {
+        Decimal { halves: 0 }
+    }
+
+    fn plus(self, other: Self): Self {
+        Decimal { halves: self.halves + other.halves }
+    }
+
+    fn minus(self, other: Self): Self {
+        Decimal { halves: self.halves - other.halves }
+    }
+}
+
+impl Number for Decimal {
+    fn one(): Self {
+        Decimal { halves: 2 }
+    }
+
+    fn fromInt(value: Int): Self {
+        Decimal { halves: value * 2 }
+    }
+
+    fn times(self, other: Self): Self {
+        Decimal { halves: self.halves * other.halves / 2 }
+    }
+
+    fn dividedBy(self, other: Self): Self {
+        Decimal { halves: self.halves * 2 / other.halves }
+    }
+}
+
+pub type Bounded[T] = {
+    of: T
+    /// Is not decoded, so neither is what holds it.
+    set: Set[Int]
+    @validate.Max(Most)
+    int: Int
+    @validate.Max(0.5)
+    big: math.BigInt?
+    @validate.Max(1.5)
+    @validate.Min(1)
+    half: Decimal
+    @validate.Max(0.5)
+    exact: math.Decimal
+}
+
+/// The bound is of the type given to it.
+pub type Of[T: Number] = {
+    set: Set[Int]
+    @validate.Max(3)
+    number: T
+}
+
+pub type Private = {
+    set: Set[Int]
+    @validate.Max(Most)
+    priv int: Int
+    @validate.Max(3)
+    priv half: Decimal
+    @validate.Min(1)
+    @validate.Max(3)
+    priv big: math.BigInt
+}
+
+enum Shape[T] {
+    Round {
+        @validate.Min(0.5)
+        size: math.BigInt
+        of: T
+        set: Set[Int]
+    }
+    Flat
+}
+
+pub type Holder = {
+    one: Bounded[Int]? = none
+    pair: Bounded[(Int, Int)]? = none
+    ofInt: Of[Int]? = none
+    ofHalf: Of[Decimal]? = none
+    hidden: Private? = none
+    shape: Shape[(Int, Int)]? = none
+}
+
+fn told(what: String, value: Holder) {
+    match validate.check(value) {
+        ok(_) => console.println("{what}: valid")
+        err(invalid) => console.println("{what}: {invalid}")
+    }
+}
+
+fn main() {
+    let set = [1].toSet()
+    let (big, exact) = (
+        math.BigInt.parse("4").expect("a number"),
+        math.Decimal.parse("0.6").expect("a number"),
+    )
+    let half = Decimal { halves: 4 }
+    let one = Bounded { of: 1, set, int: 3, big: some(big), half, exact }
+    let pair = Bounded { of: (1, 2), set, int: 3, big: some(big), half, exact }
+    told("one", Holder { one })
+    told("pair", Holder { pair })
+    told(
+        "within",
+        Holder {
+            pair: pair with { int: 2, big: none, half: Decimal { halves: 3 }, exact: exact - exact }
+        },
+    )
+    told(
+        "under",
+        Holder {
+            pair: pair with { int: 2, big: none, half: Decimal { halves: 1 }, exact: exact - exact }
+        },
+    )
+    told(
+        "numbers",
+        Holder { ofInt: Of { set, number: 4 }, ofHalf: Of { set, number: Decimal { halves: 7 } } },
+    )
+    told("private", Holder { hidden: Private { set, int: 3, half: Decimal { halves: 7 }, big } })
+    told("variant", Holder { shape: Shape.Round { size: big - big, of: (1, 2), set } })
+}
+
+// expect-stdout: one: one.int: must be at most 2.5; one.big: must be at most 0.5; one.half: must be at most 1.5; one.exact: must be at most 0.5
+// expect-stdout: pair: pair.int: must be at most 2.5; pair.big: must be at most 0.5; pair.half: must be at most 1.5; pair.exact: must be at most 0.5
+// expect-stdout: within: valid
+// expect-stdout: under: pair.half: must be at least 1.0
+// expect-stdout: numbers: ofInt.number: must be at most 3; ofHalf.number: must be at most 3.0
+// expect-stdout: private: hidden.int: must be at most 2.5; hidden.half: must be at most 3.0; hidden.big: must be at most 3
+// expect-stdout: variant: shape.size: must be at least 0.5

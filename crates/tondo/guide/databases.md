@@ -120,13 +120,15 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
   stops a statement. The wait for another connection's lock, of up to five
   seconds, stops too, and the transaction goes on. A write cut there may
   have been done, as any that ends as its deadline comes.
-- In PostgreSQL and MySQL a cancel or a deadline stops the wait, also between
-  rows that never pause, and the pool drops the connection. PostgreSQL is
-  asked, from another connection, to stop the statement, with a second for
-  it: when the server does not answer, a deadline comes back up to a second
-  late. MySQL finishes the statement. In both, look whether a write that was
-  cut was done. A loop over `rows` reads what is on its way before it is
-  left, for up to five seconds, and keeps the connection if that was all.
+- In PostgreSQL and MySQL, cancelling a statement or reaching its deadline
+  drops the connection, even between rows that never pause. The driver
+  spends up to one extra second asking the server to stop the statement
+  from a second connection. MySQL can close the original connection only
+  if its number and the attribute sent at login match. If the server
+  cannot identify the connection or does not respond, the statement may
+  keep running. Check whether a write took effect before retrying it.
+  Leaving a loop over `rows` gives the driver up to five seconds to drain
+  the remaining rows. If it succeeds, the pool keeps the connection.
 - The database can end the transaction before the closure does: SQLite
   with `OR ROLLBACK`, a trigger's `RAISE(ROLLBACK, ...)` or a write stopped
   by a `within` in the closure, inside a nested transaction too, MySQL on a

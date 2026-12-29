@@ -577,41 +577,48 @@ fn derive_kind(
     let names = Names { modules, places: Places::new(modules, packages), written: &written };
     let constants = crate::meta::Constants::new(modules, packages, sources);
     let find = |module: usize, name: &str| declared.iter().position(|d| d.module == module && d.name == name);
-    // Which types qualify: all their parts do, computed as a greatest fixed
-    // point so that recursive types qualify.
-    let mut qualifies = vec![true; declared.len()];
-    loop {
-        let mut changed = false;
-        for index in 0..declared.len() {
-            if !qualifies[index] {
-                continue;
+    // Which types qualify for a trait: all their parts have it, computed as a
+    // greatest fixed point so that recursive types qualify.
+    let qualify = |of: &'static str| {
+        let mut qualifies = vec![true; declared.len()];
+        loop {
+            let mut changed = false;
+            for index in 0..declared.len() {
+                if !qualifies[index] {
+                    continue;
+                }
+                let d = &declared[index];
+                let file = &modules[d.module].files[d.file].0;
+                let context = Context { kind, of, module: d.module, file, generics: &d.generics, names: &names };
+                let ok = parts(file, &d.name)
+                    .iter()
+                    .all(|ty| context.allowed(ty, &|m, n| find(m, n).is_some_and(|i| qualifies[i])))
+                    && (kind != Kind::Serialization
+                        || fields(file, &d.name).iter().all(|f| {
+                            !ignored(f) || f.default.is_some() || names.meant(context.typed(&f.ty)).optional().is_some()
+                        }));
+                if !ok {
+                    qualifies[index] = false;
+                    changed = true;
+                }
             }
-            let d = &declared[index];
-            let file = &modules[d.module].files[d.file].0;
-            let context = Context { kind, module: d.module, file, generics: &d.generics, names: &names };
-            let ok = parts(file, &d.name)
-                .iter()
-                .all(|ty| context.allowed(ty, &|m, n| find(m, n).is_some_and(|i| qualifies[i])))
-                && (kind != Kind::Serialization
-                    || fields(file, &d.name).iter().all(|f| {
-                        !ignored(f) || f.default.is_some() || names.meant(context.typed(&f.ty)).optional().is_some()
-                    }));
-            if !ok {
-                qualifies[index] = false;
-                changed = true;
+            if !changed {
+                return qualifies;
             }
         }
-        if !changed {
-            break;
-        }
-    }
+    };
+    // By trait: a type may have `Encode` alone, as one that holds a type
+    // whose `Encode` the program writes.
+    let mut qualified: Vec<Vec<bool>> = kind.traits().iter().map(|of| qualify(of)).collect();
     // Reflection carries a part it cannot look into as it is (`opaqueOf`):
     // every type of the program has it, and those whose parts all have it
     // are complete, which reflection can build from a `Value`.
-    let complete = qualifies.clone();
+    let of = kind.traits()[0];
+    let complete = qualified[0].clone();
     if kind == Kind::Reflect {
-        qualifies.fill(true);
+        qualified[0].fill(true);
     }
+    let qualifies = &qualified[0];
     let implemented: Vec<HashSet<(String, String)>> = modules.iter().map(implemented).collect();
     // A generic type whose `Reflect` the program writes may have it for some
     // of the types given to it: only the checker knows for which.
@@ -629,14 +636,14 @@ fn derive_kind(
         .map(|d| match kind {
             Kind::Serialization => (Vec::new(), Vec::new()),
             Kind::Reflect => {
-                let allowed = |ty: Typed, of: &[bool]| {
+                let allowed = |ty: Typed, among: &[bool]| {
                     let context =
-                        Context { kind, module: ty.module, file: ty.file, generics: ty.generics, names: &names };
-                    context.allowed(ty.ty, &|m, n| find(m, n).is_some_and(|i| of[i]))
+                        Context { kind, of, module: ty.module, file: ty.file, generics: ty.generics, names: &names };
+                    context.allowed(ty.ty, &|m, n| find(m, n).is_some_and(|i| among[i]))
                 };
                 // Its arguments are built from values, and its result shown.
                 let built = |ty: Typed| allowed(ty, &complete);
-                let shown = |ty: Typed| allowed(ty, &qualifies);
+                let shown = |ty: Typed| allowed(ty, qualifies);
                 let sure = |ty: Typed| allowed(ty, &sure);
                 callable(d, &names, &built, &shown, &sure, sources)
             }
@@ -652,7 +659,7 @@ fn derive_kind(
             let text = &mut texts[module_index][file_index];
             let alias = alias_of(file, module_name).unwrap_or_else(|| fallback.clone());
             for (index, d) in declared.iter().enumerate() {
-                if d.module != module_index || d.file != file_index || !qualifies[index] {
+                if d.module != module_index || d.file != file_index || !qualified.iter().any(|of| of[index]) {
                     continue;
                 }
                 let implemented = |name: &str| implemented[module_index].contains(&(name.into(), d.name.clone()));
@@ -666,7 +673,7 @@ fn derive_kind(
                 let displayed = implemented("Display");
                 let validate = alias_of(file, "validate");
                 let ruled = implemented("std.validate.Rules");
-                let context = Context { kind, module: d.module, file, generics: &d.generics, names: &names };
+                let context = Context { kind, of, module: d.module, file, generics: &d.generics, names: &names };
                 let opaque = |ty: &ast::TypeExpr| {
                     kind == Kind::Reflect && !context.allowed(ty, &|m, n| find(m, n).is_some_and(|i| qualifies[i]))
                 };
@@ -686,7 +693,6 @@ fn derive_kind(
                         || segments.len() == 1 && args.is_empty() && d.generics.contains(&segments[0].name)
                 };
                 let generator = Generator {
-                    kind,
                     alias: &alias,
                     noted,
                     sources,
@@ -701,7 +707,10 @@ fn derive_kind(
                     copies: &copies,
                     reflects: &reflects,
                 };
-                for &name in kind.traits() {
+                for (&name, qualifies) in kind.traits().iter().zip(&qualified) {
+                    if !qualifies[index] {
+                        continue;
+                    }
                     if implemented(&format!("std.{module_name}.{name}")) {
                         if kind == Kind::Reflect {
                             text.push_str(&generator.left_unreflected(item));
@@ -943,6 +952,8 @@ fn fields<'a>(file: &'a ast::Module, name: &str) -> Vec<&'a ast::FieldDecl> {
 /// parameters in scope.
 struct Context<'a> {
     kind: Kind,
+    /// Which of the traits of `kind` is asked for.
+    of: &'static str,
     module: usize,
     file: &'a ast::Module,
     generics: &'a [String],
@@ -990,7 +1001,7 @@ impl<'a> Context<'a> {
                 }))
             };
         match self.kind {
-            Kind::Serialization => ["Encode", "Decode"].into_iter().all(|of| own(of).unwrap_or_else(derived)),
+            Kind::Serialization => own(self.of).unwrap_or_else(derived),
             Kind::Reflect => derived(),
         }
     }
@@ -1110,14 +1121,20 @@ fn integer(name: &str) -> Option<crate::types::IntTy> {
     if name == "Byte" { Some(crate::types::IntTy::U8) } else { crate::types::IntTy::from_name(name) }
 }
 
-/// Whether a type is one of the numbers of `std.math`, by its name.
-fn math(ty: &ast::TypeExpr, name: &str) -> bool {
-    matches!(&ty.kind, ast::TypeKind::Path { segments, .. } if segments.last().is_some_and(|last| last.name == name))
+/// Of what type the bounds of a rule are written for, which says what is made
+/// of one that is no value of its field's type, or whose type has no order.
+#[derive(Clone, Copy, PartialEq)]
+enum Asked {
+    /// `Decode` refuses it.
+    Decoded,
+    /// It is compared as a `Float`, as `validate.check` does by reflection.
+    Reflected,
+    /// It is not asked: the program writes the type's `Reflect`.
+    Unreflected,
 }
 
 /// Writes the source of the implementations for one declaration.
 struct Generator<'a> {
-    kind: Kind,
     /// The alias of the standard module in the type's file.
     alias: &'a str,
     /// The formats of `NOTED` the type's file imports, and their aliases.
@@ -1534,14 +1551,13 @@ impl Generator<'_> {
     /// The checks of the rules of `std.validate` on the fields of a record or
     /// of a variant, each read as `place` and its name, one element of an array
     /// each, for `__rules.found`; the checker says which rules do not go with
-    /// their field (`E1908`), and those are left out here. Of a type that may
-    /// not be `decoded`, so are the bounds that only `Decode` would refuse.
+    /// their field (`E1908`), and those are left out here.
     fn rules<'f>(
         &self,
         fields: impl IntoIterator<Item = &'f ast::FieldDecl>,
         place: &str,
         indent: &str,
-        decoded: bool,
+        of: Asked,
     ) -> String {
         let Some(validate) = &self.validate else { return String::new() };
         let mut out = String::new();
@@ -1566,14 +1582,28 @@ impl Generator<'_> {
                 };
                 let source = |arg: &ast::Arg| self.sources.slice(arg.value.span).to_string();
                 let check = match name.name.as_str() {
-                    "Min" | "Max" if !decoded => {
+                    "Min" | "Max" if of != Asked::Decoded => {
                         let Some(ty) = &held_name else { continue };
-                        let Some(check) = self.compared(held, rule, &path, &value) else { continue };
-                        if self.has_order(held) {
+                        let compared = self.compared(held, rule, &path, &value);
+                        if text || counted || inner == "Bool" {
+                            continue;
+                        } else if self.has_order(held) {
+                            let Some(check) = compared else { continue };
                             check
                         } else {
+                            let otherwise = match of {
+                                Asked::Reflected => self.compared_as_float(held, rule, &path, &value),
+                                _ => "none".to_string(),
+                            };
                             let held = |code: &str| format!("__callable[{ty}](__rules.bounded, {code})");
-                            format!("(match true {{ _ if {} => {}, _ => none }})", held("true"), held(&check))
+                            match compared {
+                                Some(check) => format!(
+                                    "(match true {{ _ if {} => {}, _ => {otherwise} }})",
+                                    held("true"),
+                                    held(&check)
+                                ),
+                                None => otherwise,
+                            }
                         }
                     }
                     "Length" if counted => {
@@ -1586,9 +1616,6 @@ impl Generator<'_> {
                         let Some(argument) = argument("value", 0) else { continue };
                         let read = self.constants.read(&argument.value);
                         let number = written(read);
-                        // A type with no `Decode` may have any constant there:
-                        // it is compared as a `Float`, as `validate` does.
-                        let decoded = self.kind == Kind::Serialization;
                         let held = self.names.meant(held);
                         let compared = match (number, integer) {
                             (Some(number), Some(integer)) if number.fits(integer) => {
@@ -1596,15 +1623,13 @@ impl Generator<'_> {
                             }
                             // The checker refuses it (E1908) decoded or not.
                             (_, Some(_)) if written(&argument.value).is_some() => None,
-                            (Some(number), None) if float || number.integer.is_some() || math(held.ty, "Decimal") => {
+                            (Some(number), None) if float || number.integer.is_some() || self.decimal(held) => {
                                 let whole = number.whole().filter(|_| float);
                                 Some((
                                     value.clone(),
                                     whole.unwrap_or_else(|| self.sources.slice(read.span).to_string()),
                                 ))
                             }
-                            (_, Some(_)) if !decoded => Some((format!("Float({value})"), source(argument))),
-                            _ if inner == "Float32" && !decoded => Some((format!("Float({value})"), source(argument))),
                             (None, None) if float && inner != "Float32" => Some((value.clone(), source(argument))),
                             _ => None,
                         };
@@ -1696,7 +1721,7 @@ impl Generator<'_> {
             }
             (Some(number), None, "Float" | "Float32" | "Float64") => bound = number.whole().unwrap_or(bound),
             (Some(Written { integer: Some(value), .. }), None, _) if value <= i64::MAX as u128 => {}
-            (Some(Written { integer: None, .. }), None, _) if math(meant.ty, "Decimal") => {}
+            (Some(Written { integer: None, .. }), None, _) if self.decimal(meant) => {}
             // The type of a constant's, as that of the annotation's bound.
             (None, None, "Float" | "Float64") => {}
             // One that `Decode` does not compare with is a `Float` still.
@@ -1706,6 +1731,33 @@ impl Generator<'_> {
             _ => return None,
         }
         Some(format!("__rules.{which}({path}, {value}, {bound})"))
+    }
+
+    /// `compared`, but as `Float`s, of what the field holds as reflection
+    /// carries it. Nothing of what it does not carry, nor of a type whose
+    /// parts are named in another file.
+    fn compared_as_float(&self, held: Typed, rule: &ast::AnnotationUse, path: &str, value: &str) -> String {
+        let (Some((which, bound)), true) = (self.bound(rule), std::ptr::eq(held.file, self.file)) else {
+            return "none".into();
+        };
+        // An integer is written as a `Float`, `3.0`.
+        let whole = written(self.constants.read(bound)).and_then(|number| number.whole());
+        let bound = whole.unwrap_or_else(|| self.sources.slice(bound.span).to_string());
+        let value = self.value_of(held.ty, value);
+        let checked = format!("__rules.{which}AsFloat({path}, {value}, {bound})");
+        match crosses(held.ty) {
+            true => checked,
+            false => format!(
+                "(match true {{ _ if {} => {}, _ => none }})",
+                self.if_held(held.ty, "true".into()),
+                self.if_held(held.ty, checked)
+            ),
+        }
+    }
+
+    /// Whether `held` is the `Decimal` of `std.math`.
+    fn decimal(&self, held: Typed) -> bool {
+        self.names.named(held).is_some_and(|(module, name)| module == ["std", "math"] && name == "Decimal")
     }
 
     fn decode(&self, item: &ast::Item) -> String {
@@ -1721,7 +1773,7 @@ impl Generator<'_> {
                 ast::TypeBody::Record(fields) => {
                     out.push_str(&format!("        __input.beginMap(__first, {name:?})?\n"));
                     out.push_str(&self.read_fields(fields, "        "));
-                    let checks = self.rules(fields, "__value.", "            ", true);
+                    let checks = self.rules(fields, "__value.", "            ", Asked::Decoded);
                     if checks.is_empty() && !self.ruled {
                         out.push_str(&format!(
                             "        {name} {{\n{}        }}\n",
@@ -1837,7 +1889,7 @@ impl Generator<'_> {
                             ));
                             let indent = "                        ";
                             out.push_str(&self.read_fields(fields, indent));
-                            let checks = self.rules(fields, "__part_", "                            ", true);
+                            let checks = self.rules(fields, "__part_", "                            ", Asked::Decoded);
                             let parts = if checks.is_empty() {
                                 self.fields(fields, "                            ")
                             } else {
@@ -1956,7 +2008,7 @@ impl Generator<'_> {
         // and the type's own.
         let mut broken = Vec::new();
         if let ast::Item::Type(ast::TypeDecl { body: ast::TypeBody::Record(fields), .. }) = item {
-            let hidden = self.rules(fields.iter().filter(|f| f.private), "self.", "            ", true);
+            let hidden = self.rules(fields.iter().filter(|f| f.private), "self.", "            ", Asked::Reflected);
             if !hidden.is_empty() {
                 broken.push(format!("__rules.found([\n{hidden}        ])"));
             }
@@ -1982,7 +2034,7 @@ impl Generator<'_> {
         if self.declared.generics.is_empty() {
             return None;
         }
-        let asked = self.rules_of_fields(item, &|f| !f.private, true)?;
+        let asked = self.rules_of_fields(item, &|f| !f.private, Asked::Reflected)?;
         // The arm goes with its guard, but the checker reads it as any other
         // code.
         Some(format!(
@@ -2000,8 +2052,11 @@ impl Generator<'_> {
             return String::new();
         }
         // In parentheses, as a `match` that begins a line ends it.
-        let mut broken: Vec<String> =
-            self.rules_of_fields(item, &|_| true, false).map(|asked| format!("({asked})")).into_iter().collect();
+        let mut broken: Vec<String> = self
+            .rules_of_fields(item, &|_| true, Asked::Unreflected)
+            .map(|asked| format!("({asked})"))
+            .into_iter()
+            .collect();
         if self.ruled {
             broken.push(self.own_rules("self"));
         }
@@ -2023,15 +2078,10 @@ impl Generator<'_> {
 
     /// The rules of the fields of a value, `self`, those of a record that
     /// `asked` takes and those of a variant; none where no field has one.
-    fn rules_of_fields(
-        &self,
-        item: &ast::Item,
-        asked: &dyn Fn(&ast::FieldDecl) -> bool,
-        decoded: bool,
-    ) -> Option<String> {
+    fn rules_of_fields(&self, item: &ast::Item, asked: &dyn Fn(&ast::FieldDecl) -> bool, of: Asked) -> Option<String> {
         Some(match item {
             ast::Item::Type(ast::TypeDecl { body: ast::TypeBody::Record(fields), .. }) => {
-                let checks = self.rules(fields.iter().filter(|f| asked(f)), "self.", "            ", decoded);
+                let checks = self.rules(fields.iter().filter(|f| asked(f)), "self.", "            ", of);
                 (!checks.is_empty()).then(|| format!("__rules.found([\n{checks}        ])"))?
             }
             ast::Item::Enum(e) => {
@@ -2040,7 +2090,7 @@ impl Generator<'_> {
                 let mut arms = Vec::new();
                 for variant in &e.variants {
                     let ast::VariantPayload::Record(fields) = &variant.payload else { continue };
-                    let checks = self.rules(fields, "__field_", "                ", decoded);
+                    let checks = self.rules(fields, "__field_", "                ", of);
                     if !checks.is_empty() {
                         let bound: Vec<String> =
                             fields.iter().map(|f| format!("{0}: {lent}__field_{0}", f.name.name)).collect();

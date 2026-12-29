@@ -1,0 +1,34 @@
+// A type parameter has with no bound only what an `impl` for every type gives:
+// not what one with a bound of its own does, nor one for a type made of it.
+
+trait Named {
+    fn name(self): Int
+}
+
+trait Sealed {}
+
+impl[T: Named] Sealed for T {}
+
+trait Kept {}
+
+impl[T] Kept for Array[T] {}
+
+trait Marked: Sealed {}
+
+impl[T] Marked for T {}
+
+fn sealed[T: Sealed](_: T) {}
+
+fn kept[T: Kept](_: T) {}
+
+fn all[T](x: T) {
+    sealed(x)
+    kept([x])
+    kept(x)
+}
+
+fn main() {}
+
+// expect-error: E1105 `impl Marked for T` needs `impl Sealed for T` too: `Marked` requires `Sealed`
+// expect-error: E1105 `Sealed`
+// expect-error: E1105 `Kept`

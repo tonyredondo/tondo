@@ -1,0 +1,61 @@
+// What an `impl` for every type gives, a type parameter has with no bound:
+// for a trait that requires it (12.3), and where a call asks for it (12.5).
+
+import std.console
+
+trait Sealed {
+    fn seal(self): String {
+        "sealed"
+    }
+}
+
+impl[T] Sealed for T {}
+
+trait Marked: Sealed {
+    fn mark(self): String {
+        "{self.seal()} and marked"
+    }
+}
+
+impl[T] Marked for T {}
+
+trait Holds[A] {
+    fn held(self): Array[A]
+}
+
+impl[T] Holds[T] for T {
+    fn held(self): Array[T] {
+        [self]
+    }
+}
+
+fn seal[T: Sealed](x: T): String {
+    x.seal()
+}
+
+fn held[A, T: Holds[A]](x: T): Array[A] {
+    x.held()
+}
+
+fn all[T](x: T): String {
+    let some = held(x)
+    "{seal(x)}, {mark(some)}, {some.length()}"
+}
+
+fn mark[T: Marked](x: T): String {
+    x.mark()
+}
+
+fn hidden(): impl Marked {
+    1
+}
+
+fn main() {
+    console.println(all(1))
+    console.println(all("a"))
+    console.println(seal(hidden()))
+}
+
+// expect-stdout: sealed, sealed and marked, 1
+// expect-stdout: sealed, sealed and marked, 1
+// expect-stdout: sealed

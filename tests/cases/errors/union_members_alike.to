@@ -1,0 +1,50 @@
+// Two members of a union that are one type for some of its type parameters
+// are refused where the union is written (9.5), with when they are.
+
+type Bad[T] = {
+    of: T
+}
+
+fn first[A](x: Array[A] | Array[Int]): Int {
+    match x {
+        Array[A](a) => a.length()
+        Array[Int](b) => b.length() + 10
+    }
+}
+
+fn two[A: Key, B: Key](_: Map[A, Int] | String | Map[Int, B]) {}
+
+fn failing[T, U](x: T, y: U): Int ! (Bad[T] | Bad[U]) {
+    fails(x)? + fails(y)?
+}
+
+fn flat[A](_: (Array[A] | String) | (Int | Array[Bool])) {}
+
+enum Held[A] {
+    One(Array[A?] | Array[Int?])
+}
+
+fn fails[T](x: T): Int ! Bad[T] {
+    fail Bad { of: x }
+}
+
+fn declared[T](x: T): Int ! Bad[Int] {
+    fails(x)?
+}
+
+fn silent[T](x: T): Int {
+    fails(x)? + fails(1)?
+}
+
+// These are never one type.
+fn apart[A](_: Array[A] | Array[Array[A]] | Set[Int] | Bad[A] | A?) {}
+
+fn main() {}
+
+// expect-error: E1102 `Array[A]` and `Array[Int]` are one type when `A` is `Int`, so a union cannot have both: a `match` could not tell them apart. Declare an enum with a variant for each
+// expect-error: E1102 `Map[A, Int]` and `Map[Int, B]` are one type when `A` is `Int` and `B` is `Int`, so a union cannot have both
+// expect-error: E1102 `Bad[T]` and `Bad[U]` are one type when `T` is `U`, so a union cannot have both
+// expect-error: E1102 `Array[A]` and `Array[Bool]` are one type when `A` is `Bool`, so a union cannot have both
+// expect-error: E1102 `Array[A?]` and `Array[Int?]` are one type when `A` is `Int`, so a union cannot have both
+// expect-error: E1301 `?` would propagate `Bad[T]` but the function fails with `Bad[Int]`. Declare an enum with a variant for each, and turn the error into it with `match`
+// expect-error: E1301 `silent` cannot fail, but this propagates `Bad[Int] | Bad[T]`. Declare an enum with a variant for each, and turn the error into it with `match`

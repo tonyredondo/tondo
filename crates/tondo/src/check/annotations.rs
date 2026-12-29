@@ -184,6 +184,7 @@ impl<'a> Checker<'a> {
             }
             // Its arguments, as the fields of a literal of its record.
             let ast::TypeBody::Record(fields) = &decl.body else { continue };
+            self.check_order(&shown, annotation, fields);
             let mut inits = Vec::new();
             let mut positional = 0;
             for arg in &annotation.args {
@@ -240,6 +241,29 @@ impl<'a> Checker<'a> {
         }
         self.enter(outer);
         self.annotation_values.push((annotated, values));
+    }
+
+    /// An argument with no name after one with it, which a call refuses (11.3)
+    /// and so does an annotation, with the order to write.
+    fn check_order(&mut self, shown: &str, annotation: &ast::AnnotationUse, fields: &[ast::FieldDecl]) {
+        let args = &annotation.args;
+        let Some(late) = args.iter().skip_while(|arg| arg.name.is_none()).find(|arg| arg.name.is_none()) else {
+            return;
+        };
+        let (named, unnamed): (Vec<&ast::Arg>, Vec<&ast::Arg>) = args.iter().partition(|arg| arg.name.is_some());
+        let mut message = "positional arguments must come before named ones".to_string();
+        // Those with no name are the first fields, which a name may repeat.
+        let first = &fields[..unnamed.len().min(fields.len())];
+        if first.iter().all(|field| named.iter().all(|arg| arg.name.as_ref().is_none_or(|n| n.name != field.name.name)))
+        {
+            let written = |arg: &&ast::Arg| {
+                let value = self.sources.slice(arg.value.span);
+                arg.name.as_ref().map_or_else(|| value.to_string(), |name| format!("{}: {value}", name.name))
+            };
+            let written: Vec<String> = unnamed.iter().chain(&named).map(written).collect();
+            message.push_str(&format!(": write `@{shown}({})`", written.join(", ")));
+        }
+        self.diags.error("E1102", late.span, message);
     }
 
     /// The type of the field an annotation is on, if it is on a field.

@@ -23309,10 +23309,7 @@ the secret that the server gave as it opened, and waits for the server to close 
 A request that arrives before the server read the statement stops nothing, as the
 protocol has it, and the server ends that statement as before.
 
-MySQL has `KILL QUERY` for it, from a connection that has to authenticate and that a proxy
-may take to another server, where the number is of somebody else's: it stays in
-[pending](pending.md).
-
+For MySQL, see "MySQL is asked to end a connection that was cut".
 
 ## `tondo api --diff` says why a change is one, and calls fewer breaking
 
@@ -24898,3 +24895,44 @@ It takes the hold back when woken, before the task that made room can
 sleep again. Waiting for the thread to run could let the clock skip a
 timer or report a deadlock. Outside virtual time the pool still counts
 as host work for deadlock detection.
+
+## MySQL is asked to end a connection that was cut
+
+Decision 571. A cancelled statement can still change data on the server.
+PostgreSQL and MySQL share the code that tracks a statement in progress
+(`stopping` in `transactions.to`). The pool discards the connection. The
+driver keeps it open while it spends up to one additional second asking
+the same server to stop the work. This includes opening a second connection
+and any TLS handshake. An interrupted write has an uncertain outcome.
+
+MySQL can run more than one statement from the same text. `KILL QUERY`
+would let the next statement run. Instead, `endConnection` in `mysql.to`
+asks the server to end the connection. A proxy can give the client a
+connection number that belongs to someone else on the server. A port
+can also be reused or translated. Neither identifies a session reliably.
+
+The client sends a random attribute at login when the server supports
+connection attributes. The server looks up both the number and the
+attribute in `performance_schema.session_account_connect_attrs` before
+it can end a session. The lookup and the request travel together. A
+missing match gives no connection number. If the server never accepted
+attributes, the driver skips the request. If the server cannot check them,
+refuses another connection or fails to answer in time, work may continue.
+
+## Where the formatter puts comments
+
+A comment inside an expression could drift to the next declaration on
+successive runs of `tondo fmt`. A `///` comment could even become part
+of that declaration's documentation. Under §21.4 of the language, when
+no list or block takes a comment in an expression or declaration header,
+the formatter puts it above the smallest unit that contains it. For
+example, a comment inside a parenthesized argument goes above that
+argument. A comment after the last element stays inside its list, before
+the closing delimiter.
+
+Sorting imports can change which warning a `// tondo: allow` directive
+silences. The directive moves with the import, along with the comments
+between them. Blank lines in between disappear so the next run sees the
+same import groups. The opening comment of a file stays at the top even
+when the first import follows immediately. To attach a comment specifically
+to that import, put it on the import's line.

@@ -179,6 +179,57 @@ fn Connection.discard(self) {
     _ = cleaned(self.close)
 }
 
+// `plain`, whose server goes on with a statement that a cancel or a deadline
+// cut. If it closes with a statement half-way, given to the server and neither
+// answered nor failed, it runs `stop`, which asks for its end from another
+// connection, and closes its `wire` after that, with no goodbye: the server
+// knows the statement by this connection.
+fn stopping(plain: Connection, wire: Wire, stop: fn(): !SqlError): Connection {
+    let halfway = __sync.Atomic(false)
+    let rows: (fn(Statement): Cursor ! SqlError)? = match plain.rows {
+        some(start) => (statement: Statement): Cursor ! SqlError {
+            halfway.store(true)
+            let opened = start(statement)
+            halfway.store(opened.isOk())
+            let cursor = opened?
+            cursor with {
+                next: (): Array[Array[Value]] ! SqlError {
+                    let rows = (cursor.next)()
+                    // The connection failed by itself.
+                    if rows.err().map(error => error.kind == ErrorKind.Connection) ?? false {
+                        halfway.store(false)
+                    }
+                    rows?
+                }
+                close: (): !SqlError {
+                    let closed = (cursor.close)()
+                    let broke = closed.err().map(error => error.kind == ErrorKind.Connection)
+                    if not (broke ?? false) {
+                        halfway.store(false)
+                    }
+                    closed?
+                }
+            }
+        }
+        none => none
+    }
+    plain with {
+        run: (statement): Outcome ! SqlError {
+            halfway.store(true)
+            let outcome = (plain.run)(statement)
+            halfway.store(false)
+            outcome?
+        }
+        rows
+        close: () => if halfway.load() {
+            defer wire.close()
+            _ = stop()
+        } else {
+            (plain.close)()
+        }
+    }
+}
+
 // The low bit closes admission, and the next says that a drain waits for
 // the last call. The other bits hold either a single savepoint, a single
 // read of rows with the calls its middleware makes, or the number of

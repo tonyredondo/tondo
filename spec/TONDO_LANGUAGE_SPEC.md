@@ -9363,8 +9363,23 @@ La asociación se calcula sobre runs de comentarios sin línea vacía interna:
 4. Un run seguido por al menos una línea vacía queda asociado a la unidad anterior
    como comentario de sección. Si no existe unidad anterior, es header de archivo.
 
+Si ninguna lista ni bloque recoge un comentario dentro de una expresión o de
+la cabecera de una declaración, el formatter lo escribe encima de la unidad
+más pequeña que lo contiene. Puede ser un elemento de lista, un campo, un
+brazo, una sentencia o una declaración. Los comentarios de bloque de una
+línea conservan la opción de escribirse inline según las reglas de abajo.
+
+Al ordenar los imports, el primer run de comentarios del archivo se queda
+en la cabecera aunque no haya una línea vacía antes del primer import.
+Una directiva `// tondo: allow` que se aplica a un import se mueve con él,
+junto con los comentarios entre ambos. Las líneas vacías intermedias no
+rompen esa asociación y el formatter las elimina tras delimitar los grupos
+de imports. Los comentarios de cabecera anteriores a la directiva se
+quedan al principio del archivo.
+
 Las líneas `// tondo: dependency` de la cabecera de un script, con los
-comentarios de su run, son el header del archivo: el formatter las deja donde
+comentarios de su run que no acompañan a una directiva `allow`, son el
+header del archivo: el formatter las deja donde
 y como están, en su orden, y escribe una línea vacía tras ellas; nunca se
 mueven con un import.
 

@@ -157,7 +157,6 @@ cases	<std>/reflect.to	what reflection does not see of time.DateTime	part	part
 cases	<std>/reflect.to	what reflection does not see of time.ZonedDateTime	part	part
 cases	<std>/reflect.to	what reflection does not see of url.Url	part	part
 cases	<std>/shapes.to	shapes.fromJson	part	part
-cases	<std>/sql/mysql.to	sql.connectMySql	part	part
 cases	<std>/sql/mysql.to	sql.mysqlValue	part	whole
 cases	<std>/sql/mysql.to	sql.rsaSealed	part	part
 cases	<std>/sql/postgres.to	sql.Postgres.simple	part	part
@@ -268,7 +267,6 @@ examples	<std>/prelude.to	prelude.mergeSort[String]	none	none
 examples	<std>/prelude.to	prelude.mergeSort[UInt]	part	part
 examples	<std>/reflect.to	reflect.dispatch[Linkcheck]	part	part
 examples	<std>/shapes.to	shapes.fromJson	part	part
-examples	<std>/sql/mysql.to	sql.connectMySql	part	part
 examples	<std>/sql/mysql.to	sql.mysqlValue	part	whole
 examples	<std>/sql/mysql.to	sql.rsaSealed	part	part
 examples	<std>/sql/postgres.to	sql.Postgres.simple	part	part

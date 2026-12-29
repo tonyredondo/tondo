@@ -208,6 +208,16 @@ impl Formatter<'_> {
     /// The comments before `pos`, each on its own line, keeping one empty
     /// line where the source had any.
     fn leading(&mut self, pos: u32) -> Doc {
+        self.comments_to(pos, true)
+    }
+
+    /// The comments that go above a unit already written: those before it, and
+    /// those inside it that nothing in it took, whose empty lines are its own.
+    fn above(&mut self, span: Span) -> Doc {
+        concat(vec![self.leading(span.start), self.comments_to(span.end, false)])
+    }
+
+    fn comments_to(&mut self, pos: u32, empty_lines: bool) -> Doc {
         let mut docs = Vec::new();
         let mut index = self.next;
         while let Some(&comment) = self.comments.get(index) {
@@ -227,12 +237,40 @@ impl Formatter<'_> {
             }
             docs.push(text(body));
             docs.push(Doc::Hardline);
-            let following = self.comments.get(self.next).map_or(pos, |c| c.start.min(pos));
-            if self.blank_between(comment.end, following) {
+            let following = self.first_comment_or(pos);
+            if empty_lines && self.blank_between(comment.end, following) {
                 docs.push(Doc::Hardline);
             }
         }
         concat(docs)
+    }
+
+    /// A unit, a statement, an item or an arm, with its comments: those before it,
+    /// and those inside it that none of its lists and blocks took, as in the
+    /// parentheses of an expression, above it; and the one after it on its line.
+    fn unit(&mut self, span: Span, write: impl FnOnce(&mut Self) -> Doc) -> Doc {
+        // First, as a block of the unit would take them.
+        let before = self.leading(span.start);
+        let doc = write(self);
+        concat(vec![before, self.above(span), doc, self.trailing(span.end)])
+    }
+
+    /// Writes what is in braces at `span`, which takes the comments inside them
+    /// alone: one above an argument is not of the closure in it.
+    fn inside(&mut self, span: Span, write: impl FnOnce(&mut Self) -> Doc) -> Doc {
+        let outer = (self.floor, self.ceiling);
+        (self.floor, self.ceiling) = (outer.0.max(span.start), outer.1.min(span.end));
+        let doc = write(self);
+        (self.floor, self.ceiling) = outer;
+        doc
+    }
+
+    /// The comments that start at `from` or after it and end by `to`. They are
+    /// in the order of the source, and a file may have thousands: a search by
+    /// place rather than a look at each.
+    fn between(&self, from: u32, to: u32) -> &[Span] {
+        let rest = &self.comments[self.comments.partition_point(|c| c.start < from)..];
+        &rest[..rest.partition_point(|c| c.end <= to)]
     }
 
     /// Notes a comment as emitted.
@@ -243,16 +281,21 @@ impl Formatter<'_> {
         }
     }
 
-    /// Where the `open` delimiter before `first` is, past whitespace and
-    /// comments; when it is not there, the bound there is.
+    /// Where the `open` delimiter before `first` is, past whitespace, comments
+    /// and a mode, which the span of what follows it leaves out; when it is not
+    /// there, the bound there is.
     fn opening(&self, first: u32, open: char) -> u32 {
         let base = self.file.base;
         let mut at = first;
         loop {
             let before = &self.file.text[..(at - base) as usize];
-            let trimmed = before.trim_end();
+            let mut trimmed = before.trim_end();
+            for word in ["ref", "mut", "var", "priv", "..."] {
+                trimmed = trimmed.strip_suffix(word).unwrap_or(trimmed).trim_end();
+            }
             let end = base + trimmed.len() as u32;
-            if let Some(comment) = self.comments.iter().find(|c| c.end == end && c.start < end) {
+            let ended = self.comments.partition_point(|c| c.end < end);
+            if let Some(comment) = self.comments.get(ended).filter(|c| c.end == end) {
                 at = comment.start;
                 continue;
             }
@@ -269,12 +312,22 @@ impl Formatter<'_> {
             let rest = &self.file.text[(at - base) as usize..];
             let skipped = rest.len() - rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',').len();
             at += skipped as u32;
-            if let Some(comment) = self.comments.iter().find(|c| c.start == at) {
+            let started = self.comments.partition_point(|c| c.start < at);
+            if let Some(comment) = self.comments.get(started).filter(|c| c.start == at) {
                 at = comment.end;
                 continue;
             }
             return if self.file.text[(at - base) as usize..].starts_with(close) { at } else { self.ceiling };
         }
+    }
+
+    /// Where the first `{` after `from` is, but in comments: that of a
+    /// declaration, whose header has no other.
+    fn brace(&self, from: u32) -> u32 {
+        let after = |at: u32| self.comments.get(self.comments.partition_point(|c| c.end <= at));
+        let within = |at: u32| after(at).is_some_and(|c| c.start <= at);
+        let rest = self.file.text[(from - self.file.base) as usize..].match_indices('{');
+        rest.map(|(at, _)| from + at as u32).find(|&at| !within(at)).unwrap_or(self.floor)
     }
 
     /// Bounds the comments a list or braces take to those between where
@@ -291,12 +344,30 @@ impl Formatter<'_> {
         rest.split('\n').next().is_none_or(|line| line.trim().is_empty())
     }
 
-    /// A comment on the same line after `end`, emitted after the unit.
+    /// Whether the source has only other comments and commas between two places.
+    fn beside(&self, end: u32, to: u32) -> bool {
+        let only = |from, to| self.source(Span::new(from, to)).trim_matches([' ', '\t', ',']).is_empty();
+        let mut from = end;
+        for comment in self.between(end, to) {
+            if !only(from, comment.start) {
+                return false;
+            }
+            from = comment.end;
+        }
+        only(from, to)
+    }
+
+    /// A comment on the same line after `end`, emitted after the unit; not one
+    /// after another unit of the line.
     fn trailing(&mut self, end: u32) -> Doc {
-        let pending = (self.next..self.comments.len()).find(|&i| !self.taken[i] && self.comments[i].start >= end);
+        let after = self.next.max(self.comments.partition_point(|c| c.start < end));
+        let pending = (after..self.comments.len()).find(|&i| !self.taken[i]);
         let Some(index) = pending else { return concat(Vec::new()) };
         let comment = self.comments[index];
-        if comment.start >= self.ceiling || self.source(Span::new(end, comment.start)).contains('\n') {
+        if comment.start >= self.ceiling
+            || self.source(Span::new(end, comment.start)).contains('\n')
+            || !self.beside(end, comment.start)
+        {
             return concat(Vec::new());
         }
         self.take(index);
@@ -325,12 +396,26 @@ impl Formatter<'_> {
             .imports
             .iter()
             .map(|i| i.span.start)
-            .chain(module.items.iter().map(|i| item_span(i).start))
+            .chain(module.items.iter().map(|i| annotated_span(i).start))
             .chain(module.statements.iter().map(|s| s.span.start))
             .min()
             .unwrap_or(self.file.base + self.file.text.len() as u32);
         if let Some(end) = self.dependency_header(first) {
-            docs.push(self.leading(end));
+            let header = module.imports.first().map_or(end, |i| self.import_start(i).min(end));
+            docs.push(self.leading(header));
+            // An allowance can precede a dependency. Only the dependency
+            // lines among the import's comments belong in the header.
+            for i in self.next..self.comments.len() {
+                let comment = self.comments[i];
+                if comment.end > end {
+                    break;
+                }
+                if matches!(crate::deps::directive(self.source(comment)), Some(("dependency", _))) {
+                    self.take(i);
+                    docs.push(text(self.source(comment).to_string()));
+                    docs.push(Doc::Hardline);
+                }
+            }
             docs.push(Doc::Hardline);
         }
         if !module.imports.is_empty() {
@@ -340,7 +425,7 @@ impl Formatter<'_> {
         let mut units: Vec<(Span, Unit)> = module
             .items
             .iter()
-            .map(|i| (item_span(i), Unit::Item(i)))
+            .map(|i| (annotated_span(i), Unit::Item(i)))
             .chain(module.statements.iter().map(|s| (s.span, Unit::Stmt(s))))
             .collect();
         units.sort_by_key(|(span, _)| span.start);
@@ -353,12 +438,10 @@ impl Formatter<'_> {
                     docs.push(Doc::Hardline);
                 }
             }
-            docs.push(self.leading(span.start));
-            docs.push(match unit {
-                Unit::Item(item) => self.item(item),
-                Unit::Stmt(stmt) => self.stmt(stmt),
-            });
-            docs.push(self.trailing(span.end));
+            docs.push(self.unit(span, |this| match unit {
+                Unit::Item(item) => this.item(item),
+                Unit::Stmt(stmt) => this.stmt(stmt),
+            }));
             previous = Some((span.end, declaration));
         }
         let end = self.file.base + self.file.text.len() as u32;
@@ -392,11 +475,34 @@ impl Formatter<'_> {
 
     /// The start of the first comment before `pos`, or `pos`.
     fn first_comment_or(&self, pos: u32) -> u32 {
-        self.comments.get(self.next).map_or(pos, |c| c.start.min(pos))
+        (self.next..self.comments.len())
+            .find(|&i| !self.taken[i] && self.comments[i].start >= self.floor)
+            .map_or(pos, |i| self.comments[i].start.min(pos))
+    }
+
+    /// The end of the last comment before `pos` that an empty line follows.
+    fn last_section(&self, pos: u32) -> Option<u32> {
+        let above: Vec<Span> = (self.next..self.comments.len())
+            .filter(|&i| !self.taken[i])
+            .map(|i| self.comments[i])
+            .take_while(|c| c.end <= pos)
+            .collect();
+        let next = |i: usize| above.get(i + 1).map_or(pos, |c| c.start);
+        (0..above.len()).rfind(|&i| self.blank_between(above[i].end, next(i))).map(|i| above[i].end)
+    }
+
+    /// An allowance belongs to the next line of code even across blank
+    /// lines (22). The previous import has already taken its trailing comment.
+    fn import_start(&self, import: &Import) -> u32 {
+        self.comments[self.next..]
+            .iter()
+            .take_while(|c| c.end <= import.span.start)
+            .find(|c| matches!(crate::deps::directive(self.source(**c)), Some(("allow", _))))
+            .map_or(import.span.start, |c| c.start)
     }
 
     /// Imports in groups separated by empty lines, each sorted by path and
-    /// alias (21.4).
+    /// alias, with their comments (21.4).
     fn imports(&mut self, imports: &[Import]) -> Doc {
         let mut groups: Vec<Vec<&Import>> = vec![Vec::new()];
         for (index, import) in imports.iter().enumerate() {
@@ -406,23 +512,38 @@ impl Formatter<'_> {
             groups.last_mut().unwrap().push(import);
         }
         let mut docs = Vec::new();
-        for (index, group) in groups.iter_mut().enumerate() {
-            group.sort_by(|a, b| {
-                let key = |i: &Import| (path_text(&i.path), i.alias.as_ref().map(|a| a.name.clone()));
-                key(a).cmp(&key(b))
-            });
+        for (index, group) in groups.iter().enumerate() {
             if index > 0 {
                 docs.push(Doc::Hardline);
                 docs.push(Doc::Hardline);
             }
+            // The comments above the group, with an empty line after them, are
+            // of the section, or of the file; the others go with their import.
+            let first = self.import_start(group[0]);
+            if let Some(end) = self.last_section(first) {
+                docs.push(self.leading(end));
+                docs.push(Doc::Hardline);
+            } else if index == 0 && self.next == 0 {
+                // Even without a blank line, the opening comment is of the file.
+                docs.push(self.leading(first));
+            }
+            let mut lines = Vec::new();
             for (position, import) in group.iter().enumerate() {
+                let alias = import.alias.as_ref().map(|a| a.name.clone());
+                let path = path_text(&import.path);
+                let shown = alias.as_ref().map_or(String::new(), |a| format!(" as {a}"));
+                // Only the first import in a group can have blank lines
+                // inside its allowance. Keep them out of the sorted group.
+                let start = if position == 0 { first } else { import.span.start };
+                let line = self.unit(Span::new(start, import.span.end), |_| text(format!("import {path}{shown}")));
+                lines.push(((path, alias), line));
+            }
+            lines.sort_by(|(a, _), (b, _)| a.cmp(b));
+            for (position, (_, line)) in lines.into_iter().enumerate() {
                 if position > 0 {
                     docs.push(Doc::Hardline);
                 }
-                docs.push(self.leading(import.span.start));
-                let alias = import.alias.as_ref().map_or(String::new(), |a| format!(" as {}", a.name));
-                docs.push(text(format!("import {}{alias}", path_text(&import.path))));
-                docs.push(self.trailing(import.span.end));
+                docs.push(line);
             }
         }
         docs.push(Doc::Hardline);
@@ -455,9 +576,9 @@ impl Formatter<'_> {
                     TypeBody::Opaque => head,
                     TypeBody::Newtype(inner) => concat(vec![head, text(" = "), self.ty(inner)]),
                     TypeBody::Record(fields) => {
-                        let end = |f: &FieldDecl| f.default.as_ref().map_or(f.ty.span.end, |d| d.span.end);
-                        let fields = fields.iter().map(|f| (f.name.span.start, end(f), self.field_decl(f))).collect();
-                        concat(vec![head, text(" = "), self.braced_lines(fields, t.span.end)])
+                        let braces = Span::new(self.brace(t.name.span.end), t.span.end);
+                        let fields = self.braced_lines(braces, fields, field_span, |this, f| this.field_decl(f));
+                        concat(vec![head, text(" = "), fields])
                     }
                 }
             }
@@ -484,22 +605,16 @@ impl Formatter<'_> {
                     self.generics(&e.generics),
                     text(" "),
                 ]);
-                let variants = e
-                    .variants
-                    .iter()
-                    .map(|v| {
-                        let end = match &v.payload {
-                            VariantPayload::Unit => v.name.span.end,
-                            VariantPayload::Tuple(types) => types.last().map_or(v.name.span.end, |t| t.span.end),
-                            VariantPayload::Record(fields) => fields.last().map_or(v.name.span.end, |f| f.ty.span.end),
-                        };
-                        // The variant's own comments come first, or its
-                        // payload would take them.
-                        let leading = self.leading(v.name.span.start);
-                        (v.name.span.start, end, concat(vec![leading, self.variant(v)]))
-                    })
-                    .collect();
-                concat(vec![head, self.braced_lines(variants, e.span.end)])
+                let span = |v: &VariantDecl| {
+                    let end = match &v.payload {
+                        VariantPayload::Unit => v.name.span.end,
+                        VariantPayload::Tuple(types) => types.last().map_or(v.name.span.end, |t| t.span.end),
+                        VariantPayload::Record(fields) => fields.last().map_or(v.name.span.end, |f| field_span(f).end),
+                    };
+                    Span::new(marked(&v.annotations, &v.uses, v.name.span.start), end)
+                };
+                let braces = Span::new(self.brace(e.name.span.end), e.span.end);
+                concat(vec![head, self.braced_lines(braces, &e.variants, span, |this, v| this.variant(v))])
             }
             Item::Trait(t) => {
                 let mut head = vec![
@@ -513,7 +628,7 @@ impl Formatter<'_> {
                 }
                 head.push(text(" "));
                 let head = concat(head);
-                concat(vec![head, self.members(&t.methods, t.span.end)])
+                concat(vec![head, self.members(&t.methods, Span::new(self.brace(t.name.span.end), t.span.end))])
             }
             Item::Impl(i) => {
                 let head = concat(vec![
@@ -525,7 +640,7 @@ impl Formatter<'_> {
                     self.ty(&i.target),
                     text(" "),
                 ]);
-                concat(vec![head, self.members(&i.methods, i.span.end)])
+                concat(vec![head, self.members(&i.methods, Span::new(self.brace(i.trait_ref.span.end), i.span.end))])
             }
             Item::Test(node) => self.test_node(node),
             Item::Derive(d) => {
@@ -564,9 +679,7 @@ impl Formatter<'_> {
             {
                 body.push(Doc::Hardline);
             }
-            body.push(self.leading(stmt.span.start));
-            body.push(self.stmt(stmt));
-            body.push(self.trailing(stmt.span.end));
+            body.push(self.unit(stmt.span, |this| this.stmt(stmt)));
             previous = Some(stmt.span.end);
         }
         for member in &suite.members {
@@ -575,9 +688,7 @@ impl Formatter<'_> {
                 body.push(Doc::Hardline);
             }
             let span = member.span();
-            body.push(self.leading(span.start));
-            body.push(self.test_node(member));
-            body.push(self.trailing(span.end));
+            body.push(self.unit(span, |this| this.test_node(member)));
             previous = Some(span.end);
         }
         body.push(self.leading_in_block(suite.span.end));
@@ -585,22 +696,39 @@ impl Formatter<'_> {
     }
 
     /// `{` with one unit per line, then `}`; never on one line.
-    fn braced_lines(&mut self, units: Vec<(u32, u32, Doc)>, end: u32) -> Doc {
-        if units.is_empty() {
-            return text("{}");
-        }
-        let last = units[units.len() - 1].1;
-        let outer = self.bound(units[0].0, '{', last, '}');
-        let mut body = Vec::new();
-        for (start, unit_end, doc) in units {
-            body.push(Doc::Hardline);
-            body.push(self.leading(start));
-            body.push(doc);
-            body.push(self.trailing(unit_end));
-        }
-        body.push(self.leading_in_block(end));
-        (self.floor, self.ceiling) = outer;
-        concat(vec![text("{"), indent(concat(body)), Doc::Hardline, text("}")])
+    fn braced_lines<T>(
+        &mut self,
+        braces: Span,
+        units: &[T],
+        span: impl Fn(&T) -> Span,
+        write: impl Fn(&mut Self, &T) -> Doc,
+    ) -> Doc {
+        self.braced(braces, units, span, write, false)
+    }
+
+    fn braced<T>(
+        &mut self,
+        braces: Span,
+        units: &[T],
+        span: impl Fn(&T) -> Span,
+        write: impl Fn(&mut Self, &T) -> Doc,
+        apart: bool,
+    ) -> Doc {
+        self.inside(braces, |this| {
+            if units.is_empty() && this.first_comment_or(braces.end) == braces.end {
+                return text("{}");
+            }
+            let mut body = Vec::new();
+            for (index, unit) in units.iter().enumerate() {
+                body.push(Doc::Hardline);
+                if apart && index > 0 {
+                    body.push(Doc::Hardline);
+                }
+                body.push(this.unit(span(unit), |this| write(this, unit)));
+            }
+            body.push(this.leading_in_block(braces.end));
+            concat(vec![text("{"), indent(concat(body)), Doc::Hardline, text("}")])
+        })
     }
 
     /// Comments before the closing brace at `end`, inside the block.
@@ -612,23 +740,19 @@ impl Formatter<'_> {
         }
     }
 
+    /// Comments after the last item of the list whose bounds are set, as one
+    /// commented out, inside it: they put each item on its line.
+    fn leading_in_list(&mut self, close: char) -> Doc {
+        let rest = self.file.text.get((self.ceiling.saturating_sub(self.file.base)) as usize..);
+        if !rest.is_some_and(|rest| rest.starts_with(close)) {
+            return concat(Vec::new());
+        }
+        self.leading_in_block(self.ceiling + close.len_utf8() as u32)
+    }
+
     /// The methods of a trait or an implementation, one empty line apart.
-    fn members(&mut self, methods: &[FnDecl], end: u32) -> Doc {
-        if methods.is_empty() {
-            return text("{}");
-        }
-        let mut body = Vec::new();
-        for (index, method) in methods.iter().enumerate() {
-            body.push(Doc::Hardline);
-            if index > 0 {
-                body.push(Doc::Hardline);
-            }
-            body.push(self.leading(method.span.start));
-            body.push(self.function(method));
-            body.push(self.trailing(method.span.end));
-        }
-        body.push(self.leading_in_block(end));
-        concat(vec![text("{"), indent(concat(body)), Doc::Hardline, text("}")])
+    fn members(&mut self, methods: &[FnDecl], braces: Span) -> Doc {
+        self.braced(braces, methods, |method| method.span, |this, method| this.function(method), true)
     }
 
     fn field_decl(&mut self, field: &FieldDecl) -> Doc {
@@ -659,8 +783,7 @@ impl Formatter<'_> {
                 concat(vec![name, self.list("(", items, ")")])
             }
             VariantPayload::Record(fields) => {
-                let fields =
-                    fields.iter().map(|f| (Span::new(f.name.span.start, f.ty.span.end), self.field_decl(f))).collect();
+                let fields = fields.iter().map(|f| (field_span(f), self.field_decl(f))).collect();
                 concat(vec![name, text(" "), self.record_body(fields)])
             }
         }
@@ -708,7 +831,11 @@ impl Formatter<'_> {
         }
         head.push(text(f.name.name.clone()));
         head.push(self.generics(&f.generics));
-        let mut params: Vec<(Span, Doc)> = f.params.iter().map(|p| (p.span, self.param(p))).collect();
+        let mut params: Vec<(Span, Doc)> = f
+            .params
+            .iter()
+            .map(|p| (Span::new(marked(&[], &p.uses, p.span.start), p.span.end), self.param(p)))
+            .collect();
         if f.foreign.as_ref().is_some_and(|f| f.variadic) {
             let end = f.params.last().map_or(f.name.span, |p| p.span);
             params.push((Span::new(end.end, end.end), text("...")));
@@ -869,15 +996,24 @@ impl Formatter<'_> {
     // ---- statements and blocks -------------------------------------------
 
     fn block(&mut self, block: &Block) -> Doc {
+        self.inside(block.span, |this| this.block_lines(block, concat(Vec::new())))
+    }
+
+    /// A block's lines, after the comments `before` it that go in it.
+    fn block_lines(&mut self, block: &Block, before: Doc) -> Doc {
         let mut units: Vec<(Span, Option<&Stmt>)> = block.stmts.iter().map(|s| (s.span, Some(s))).collect();
         if let Some(tail) = &block.tail {
             units.push((tail.span, None));
         }
-        let has_comments = self.comments.get(self.next).is_some_and(|c| c.start < block.span.end);
-        if units.is_empty() && !has_comments {
+        let end = block.span.end;
+        let any = !matches!(&before, Doc::Concat(docs) if docs.is_empty());
+        if units.is_empty() && !any && self.first_comment_or(end) == end {
             return text("{}");
         }
         let mut body = Vec::new();
+        if any {
+            body.extend([Doc::Hardline, strip_last_hardline(before)]);
+        }
         let mut previous: Option<u32> = None;
         for (span, stmt) in units {
             body.push(Doc::Hardline);
@@ -886,12 +1022,10 @@ impl Formatter<'_> {
             {
                 body.push(Doc::Hardline);
             }
-            body.push(self.leading(span.start));
-            body.push(match stmt {
-                Some(stmt) => self.stmt(stmt),
-                None => self.expr(block.tail.as_ref().unwrap()),
-            });
-            body.push(self.trailing(span.end));
+            body.push(self.unit(span, |this| match stmt {
+                Some(stmt) => this.stmt(stmt),
+                None => this.expr(block.tail.as_ref().unwrap()),
+            }));
             previous = Some(span.end);
         }
         body.push(self.leading_in_block(block.span.end));
@@ -902,11 +1036,12 @@ impl Formatter<'_> {
     /// each branch, one group that stays on one line when it fits;
     /// otherwise blocks.
     fn if_chain(&mut self, expr: &Expr) -> Doc {
-        let mut branches: Vec<(Option<&Expr>, &Block)> = Vec::new();
+        // Each condition with where its `if` is.
+        let mut branches: Vec<(Option<(u32, &Expr)>, &Block)> = Vec::new();
         let mut current = expr;
         let mut last_else = None;
         while let ExprKind::If { condition, then, otherwise } = &current.kind {
-            branches.push((Some(condition), then));
+            branches.push((Some((current.span.start, condition)), then));
             match otherwise.as_deref() {
                 Some(next @ Expr { kind: ExprKind::If { .. }, .. }) if !self.parenthesized(next) => current = next,
                 Some(Expr { kind: ExprKind::Block(block), .. }) => {
@@ -921,17 +1056,26 @@ impl Formatter<'_> {
             }
         }
         // A comment between a branch and the `else` after it, as above an
-        // `else` that starts a line, goes into the next branch's block.
-        let between = self.comments.iter().any(|c| c.start >= expr.span.start && c.end <= expr.span.end);
-        let simple = !between
+        // `else` that starts a line, goes into the next branch's block; one in
+        // a condition does not.
+        let head =
+            |(condition, block): &(Option<(u32, &Expr)>, &Block)| condition.map_or(block.span.start, |(at, _)| at);
+        let apart = branches.windows(2).any(|pair| {
+            let (from, to) = (pair[0].1.span.end, head(&pair[1]));
+            !self.between(from, to).is_empty()
+        });
+        let simple = !apart
             && branches.last().is_some_and(|(c, _)| c.is_none())
             && branches.iter().all(|(_, b)| self.is_simple(b));
         let mut docs = Vec::new();
-        for (index, (condition, block)) in branches.into_iter().enumerate() {
+        let mut from = head(&branches[0]);
+        for (index, branch) in branches.into_iter().enumerate() {
+            let (to, (condition, block)) = (head(&branch), branch);
             if index > 0 {
                 docs.push(text(" else "));
             }
-            if let Some(condition) = condition {
+            let between = self.inside(Span::new(from, to), |this| this.leading(to));
+            if let Some((_, condition)) = condition {
                 docs.push(text("if "));
                 docs.push(self.expr(condition));
                 docs.push(text(" "));
@@ -945,8 +1089,9 @@ impl Formatter<'_> {
                     text("}"),
                 ]));
             } else {
-                docs.push(self.block(block));
+                docs.push(self.inside(block.span, |this| this.block_lines(block, between)));
             }
+            from = block.span.end;
         }
         if let Some(other) = last_else {
             docs.push(text(" else "));
@@ -968,7 +1113,7 @@ impl Formatter<'_> {
                             ..
                         }]
                     )
-                    && !self.comments.iter().any(|c| c.start >= fallback.span.start && c.end <= fallback.span.end) =>
+                    && self.between(fallback.span.start, fallback.span.end).is_empty() =>
             {
                 self.stmt(&stmts[0])
             }
@@ -991,7 +1136,7 @@ impl Formatter<'_> {
         one && !closure.is_unsafe
             && closure.result.is_none()
             && closure.params.iter().all(|p| p.ty.is_none())
-            && !self.comments.iter().any(|c| c.start >= span.start && c.end <= span.end)
+            && self.between(span.start, span.end).is_empty()
     }
 
     /// An operand that more of the expression follows: an arrow, whose body
@@ -1008,17 +1153,14 @@ impl Formatter<'_> {
 
     /// Whether a block holds only a value and no comments.
     fn is_simple(&self, block: &Block) -> bool {
-        block.stmts.is_empty()
-            && block.tail.is_some()
-            && !self.comments.iter().any(|c| c.start >= block.span.start && c.end <= block.span.end)
+        block.stmts.is_empty() && block.tail.is_some() && self.between(block.span.start, block.span.end).is_empty()
     }
 
     /// A block that produces a value: `{ value }` on one line when it holds
     /// only an expression without comments and fits; otherwise a block.
     fn value_block(&mut self, block: &Block) -> Doc {
-        let has_comments = self.comments.get(self.next).is_some_and(|c| c.start < block.span.end);
         match &block.tail {
-            Some(tail) if block.stmts.is_empty() && !has_comments => {
+            Some(tail) if self.is_simple(block) => {
                 let value = self.expr(tail);
                 group(concat(vec![text("{"), indent(concat(vec![Doc::Softline, value])), Doc::Softline, text("}")]))
             }
@@ -1127,13 +1269,18 @@ impl Formatter<'_> {
         !matches!(expr.kind, ExprKind::Tuple(_) | ExprKind::Unit) && self.parens.contains_key(&expr.span)
     }
 
-    /// An expression as the source has it, without the parentheses around it.
-    fn written(&self, expr: &Expr) -> &str {
+    /// Where an expression is, without the parentheses around it.
+    fn within(&self, expr: &Expr) -> Span {
         let mut span = expr.span;
         while let Some(inner) = self.parens.get(&span) {
             span = *inner;
         }
-        self.source(span)
+        span
+    }
+
+    /// An expression as the source has it, without the parentheses around it.
+    fn written(&self, expr: &Expr) -> &str {
+        self.source(self.within(expr))
     }
 
     fn expr(&mut self, expr: &Expr) -> Doc {
@@ -1268,40 +1415,39 @@ impl Formatter<'_> {
             ExprKind::If { .. } => self.if_chain(expr),
             ExprKind::Block(block) => self.value_block(block),
             ExprKind::Match { scrutinee, arms } => {
-                let mut body = Vec::new();
-                for arm in arms {
-                    body.push(Doc::Hardline);
-                    body.push(self.leading(arm.span.start));
-                    body.push(self.arm(arm));
-                    body.push(self.trailing(arm.span.end));
-                }
-                body.push(self.leading_in_block(expr.span.end));
-                concat(vec![
-                    text("match "),
-                    self.expr(scrutinee),
-                    text(" {"),
-                    indent(concat(body)),
-                    Doc::Hardline,
-                    text("}"),
-                ])
+                let end = self.within(expr).end;
+                let body = self.inside(Span::new(scrutinee.span.end, end), |this| {
+                    let mut body = Vec::new();
+                    for arm in arms {
+                        body.push(Doc::Hardline);
+                        body.push(this.unit(arm.span, |this| this.arm(arm)));
+                    }
+                    body.push(this.leading_in_block(end));
+                    concat(body)
+                });
+                concat(vec![text("match "), self.expr(scrutinee), text(" {"), indent(body), Doc::Hardline, text("}")])
             }
             ExprKind::Select(arms) => {
-                let mut body = Vec::new();
-                for arm in arms {
-                    body.push(Doc::Hardline);
-                    body.push(self.leading(arm.span.start));
-                    let left = match (&arm.pattern, &arm.operation) {
-                        (Some(pattern), Some(operation)) => {
-                            vec![text("let "), self.pattern(pattern), text(" = "), self.expr(operation)]
-                        }
-                        (None, Some(operation)) => vec![self.expr(operation)],
-                        _ => vec![text("else")],
-                    };
-                    body.push(self.arm_with(left, &arm.body));
-                    body.push(self.trailing(arm.span.end));
-                }
-                body.push(self.leading_in_block(expr.span.end));
-                concat(vec![text("select {"), indent(concat(body)), Doc::Hardline, text("}")])
+                let span = self.within(expr);
+                let body = self.inside(span, |this| {
+                    let mut body = Vec::new();
+                    for arm in arms {
+                        body.push(Doc::Hardline);
+                        body.push(this.unit(arm.span, |this| {
+                            let left = match (&arm.pattern, &arm.operation) {
+                                (Some(pattern), Some(operation)) => {
+                                    vec![text("let "), this.pattern(pattern), text(" = "), this.expr(operation)]
+                                }
+                                (None, Some(operation)) => vec![this.expr(operation)],
+                                _ => vec![text("else")],
+                            };
+                            this.arm_with(left, &arm.body)
+                        }));
+                    }
+                    body.push(this.leading_in_block(span.end));
+                    concat(body)
+                });
+                concat(vec![text("select {"), indent(body), Doc::Hardline, text("}")])
             }
             ExprKind::Tuple(items) => {
                 let items: Vec<(Span, Doc)> = items.iter().map(|e| (e.span, self.expr(e))).collect();
@@ -1612,7 +1758,10 @@ impl Formatter<'_> {
                     })
                     .collect();
                 if *rest {
-                    items.push((Span::new(pattern.span.end, pattern.span.end), text("..")));
+                    let after = |f: &FieldPattern| f.pattern.as_ref().map_or(f.name.span, |p| p.span).end;
+                    let open = || self.brace(path.last().map_or(pattern.span.start, |p| p.span.end)) + 1;
+                    let dots = self.closing(fields.last().map_or_else(open, after), '.');
+                    items.push((Span::new(dots, dots + 2), text("..")));
                 }
                 concat(vec![text(format!("{} ", path_text(path))), self.record_items(items, *rest)])
             }
@@ -1620,12 +1769,14 @@ impl Formatter<'_> {
             PatternKind::Array { items, rest } => {
                 let mut items: Vec<(Span, Doc)> = items.iter().map(|p| (p.span, self.pattern(p))).collect();
                 if let Some(rest) = rest {
+                    let dots = self.closing(items.last().map_or(pattern.span.start, |(span, _)| span.end), '.');
+                    let end = rest.as_ref().map_or(dots + 2, |(_, name)| name.span.end);
                     let doc = match rest {
                         None => text(".."),
                         Some((Mode::Ref, name)) => text(format!("..ref {}", name.name)),
                         Some((_, name)) => text(format!("..{}", name.name)),
                     };
-                    items.push((Span::new(pattern.span.end, pattern.span.end), doc));
+                    items.push((Span::new(dots, end), doc));
                 }
                 self.list("[", items, "]")
             }
@@ -1653,7 +1804,7 @@ impl Formatter<'_> {
         let outer = self.bound(first, delimiters.0, last, delimiters.1);
         let mut body = vec![Doc::Softzero];
         for (index, (span, doc)) in items.into_iter().enumerate() {
-            body.push(self.leading(span.start));
+            body.push(self.above(span));
             body.push(doc);
             if index + 1 < count {
                 body.push(text(","));
@@ -1664,6 +1815,7 @@ impl Formatter<'_> {
                 body.push(self.trailing(span.end));
             }
         }
+        body.push(self.leading_in_list(delimiters.1));
         (self.floor, self.ceiling) = outer;
         group(concat(vec![text(open), indent(concat(body)), Doc::Softzero, text(close), then]))
     }
@@ -1683,7 +1835,7 @@ impl Formatter<'_> {
         let outer = self.bound(items[0].0.start, '{', items[count - 1].0.end, '}');
         let mut body = vec![Doc::Softline];
         for (index, (span, doc)) in items.into_iter().enumerate() {
-            body.push(self.leading(span.start));
+            body.push(self.above(span));
             body.push(doc);
             if index + 1 < count {
                 let comma = rest && index + 2 == count;
@@ -1694,9 +1846,34 @@ impl Formatter<'_> {
                 body.push(self.trailing(span.end));
             }
         }
+        body.push(self.leading_in_list('}'));
         (self.floor, self.ceiling) = outer;
         group(concat(vec![text("{"), indent(concat(body)), Doc::Softline, text("}")]))
     }
+}
+
+/// Where a name begins with the annotations before it.
+fn marked(annotations: &[Annotation], uses: &[AnnotationUse], name: u32) -> u32 {
+    annotations.iter().map(|a| a.span.start).chain(uses.iter().map(|u| u.span.start)).fold(name, u32::min)
+}
+
+/// An item from its annotations on.
+fn annotated_span(item: &Item) -> Span {
+    let span = item_span(item);
+    let start = match item {
+        Item::Fn(f) => marked(&f.annotations, &f.uses, span.start),
+        Item::Type(t) => marked(&t.annotations, &t.uses, span.start),
+        Item::Enum(e) => marked(&[], &e.uses, span.start),
+        Item::Trait(t) => marked(&[], &t.uses, span.start),
+        _ => span.start,
+    };
+    Span::new(start, span.end)
+}
+
+/// A field from its annotations to its default.
+fn field_span(field: &FieldDecl) -> Span {
+    let end = field.default.as_ref().map_or(field.ty.span.end, |d| d.span.end);
+    Span::new(marked(&field.annotations, &field.uses, field.name.span.start), end)
 }
 
 fn strip_last_hardline(doc: Doc) -> Doc {
@@ -1704,6 +1881,12 @@ fn strip_last_hardline(doc: Doc) -> Doc {
         Doc::Concat(mut docs) => {
             while matches!(docs.last(), Some(Doc::Hardline)) {
                 docs.pop();
+            }
+            // One that had code after it on its line, and has none now.
+            if let Some(Doc::Text(comment)) = docs.last_mut()
+                && comment.starts_with("/*")
+            {
+                comment.truncate(comment.trim_end().len());
             }
             Doc::Concat(docs)
         }
@@ -1878,16 +2061,97 @@ mod tests {
                 "let double=(n:Int):Int{n*2}\nlet larger=if a>b{a}else{b}\n",
                 "let double = (n: Int): Int { n * 2 }\nlet larger = if a > b { a } else { b }\n",
             ),
+            // A comment that no list takes is above what holds it, and not of what follows.
+            ("let a=(/// one\n3)\n/// Two.\nfn f(){}\n", "/// one\nlet a = (3)\n\n/// Two.\nfn f() {}\n"),
+            (
+                "type R={a:Int=(3/* a */)\nb:Int=(x // b\n)\nc:Int}\n",
+                "type R = {\n    /* a */ a: Int = (3)\n    // b\n    b: Int = (x)\n    c: Int\n}\n",
+            ),
+            ("fn g(){\nlet a=(4/* c */)}\n", "fn g() {\n    /* c */ let a = (4)\n}\n"),
+            ("fn g(){\nlet a=4\n/* c */}\n", "fn g() {\n    let a = 4\n    /* c */\n}\n"),
+            ("let a=b+// one\nc // two\nlet d=e\n", "// one\nlet a = b + c  // two\nlet d = e\n"),
             // A literal keeps its parentheses as any other expression, and no more.
             (
                 "let a=(3)\nlet b=(('c'))\nlet c=[(2.5),(\"t{(d)}\")]\nlet d=($(ls))\nlet e=-(1).max((2))\n",
                 "let a = (3)\nlet b = ('c')\nlet c = [(2.5), (\"t{(d)}\")]\nlet d = ($(ls))\nlet e = -(1).max((2))\n",
             ),
-            ("let a=(\n// why\n7)\nlet b=1\n", "let a = (7)\n// why\nlet b = 1\n"),
+            ("let a=(\n// why\n7)\nlet b=1\n", "// why\nlet a = (7)\nlet b = 1\n"),
+            // The empty lines after one are not those in what it is above.
+            (
+                "let a=[\n// one\nmatch c{1=>2\n\n// two\n\n_=>3},\n// three\n\n4]\n",
+                "let a = [\n    // one\n    match c {\n        1 => 2\n        // two\n\n        _ => 3\n    },\n    // three\n\n    4,\n]\n",
+            ),
+            // One beside an element is not of those before it on the line.
+            (
+                "let a=[b,c,(d // e\n)]\nlet f=[g/* h */,i // j\n]\n",
+                "let a = [\n    b,\n    c,\n    // e\n    (d),\n]\nlet f = [\n    g, /* h */\n    i,  // j\n]\n",
+            ),
+            // One above an argument is not of the block in it.
+            (
+                "let a=[\n// one\nb(1,(v:Int):Int{v}),\n// two\nif c{1}else{2},\n// three\nmatch c{\n// four\n1=>2\n_=>3}]\n",
+                "let a = [\n    // one\n    b(1, (v: Int): Int { v }),\n    // two\n    if c { 1 } else { 2 },\n    // three\n    match c {\n        // four\n        1 => 2\n        _ => 3\n    },\n]\n",
+            ),
+            (
+                "let a=if (b/* c */){1}else{2}\nlet d=match (b// e\n){1=>2\n_=>3}\n",
+                "/* c */ let a = if (b) { 1 } else { 2 }\n// e\nlet d = match (b) {\n    1 => 2\n    _ => 3\n}\n",
+            ),
+            // One after the last element stays in its list, as an element commented out.
+            ("let a=[\n1,\n// 2,\n// 3,\n]\n", "let a = [\n    1,\n    // 2,\n    // 3,\n]\n"),
+            (
+                "f(a,b:2 // c\n// d: 3\n)\nlet m=[\"a\":1\n/* \"b\": 2 */]\n",
+                "f(\n    a,\n    b: 2,  // c\n    // d: 3\n)\nlet m = [\n    \"a\": 1,\n    /* \"b\": 2 */\n]\n",
+            ),
+            (
+                "/// Adds.\nfn f(\na:Int,\n/// b: Int,\n):Int{a}\nlet u=U{a:1\n// b: 2\n}\n",
+                "/// Adds.\nfn f(\n    a: Int,\n    /// b: Int,\n): Int {\n    a\n}\n\nlet u = U {\n    a: 1\n    // b: 2\n}\n",
+            ),
+            (
+                "let U{a,\n// b\n../* c */}=u\nlet [d,..// e\n]=u\n",
+                "let U {\n    a,\n    // b\n    .. /* c */\n} =\n    u\nlet [\n    d,\n    ..,  // e\n] =\n    u\n",
+            ),
+            ("impl A for B{\n// none\n}\n", "impl A for B {\n    // none\n}\n"),
+            // One in the header of a declaration is not of its first member, nor of the next variant.
+            (
+                "impl A for/* a */B{\nfn f(self){}}\nenum E{\nC/* c */(Int)\nD}\n",
+                "/* a */ impl A for B {\n    fn f(self) {}\n}\n\nenum E {\n    /* c */ C(Int)\n    D\n}\n",
+            ),
+            (
+                "fn f(a:// one\nfn(var Int):Int ! // two\nString){}\n",
+                "fn f(\n    // one\n    // two\n    a: fn(var Int): Int ! String,\n) {}\n",
+            ),
+            // The comments of an import go with it when it is sorted; those of a section stay.
+            (
+                "import c // three\n// One.\n// tondo: allow W1001: kept\nimport a\nimport b // two\n",
+                "// One.\n// tondo: allow W1001: kept\nimport a\nimport b  // two\nimport c  // three\n",
+            ),
+            (
+                "// The file.\n\n// B.\nimport b\nimport a\n\n// More.\n\nimport d // d\nimport c\n/// F.\nfn f(){}\n",
+                "// The file.\n\nimport a\n// B.\nimport b\n\n// More.\n\nimport c\nimport d  // d\n\n/// F.\nfn f() {}\n",
+            ),
+            // The comment that opens the file stays there, right above an import too, but for what this is allowed.
+            (
+                "#!/usr/bin/env tondo\n// The file,\n// told.\nimport b\nimport a // a\n",
+                "#!/usr/bin/env tondo\n\n// The file,\n// told.\nimport a  // a\nimport b\n",
+            ),
+            (
+                "// The file.\n// tondo: allow W1001: kept\n// More.\nimport b\nimport a\n",
+                "// The file.\nimport a\n// tondo: allow W1001: kept\n// More.\nimport b\n",
+            ),
+            (
+                "import d // tondo: allow W1001: kept\n// Section.\n\n// tondo: allow W1001: next\n\n// B.\nimport b\nimport a\n",
+                "import d  // tondo: allow W1001: kept\n\n// Section.\n\nimport a\n// tondo: allow W1001: next\n// B.\nimport b\n",
+            ),
+            ("import d\n\n// C.\nimport c\nimport b\n", "import d\n\nimport b\n// C.\nimport c\n"),
             // A comment above an `else` goes into the branch that follows.
             (
                 "let sign=if n>0{\"positive\"}\n// Below zero.\nelse{\"zero\"}\n",
                 "let sign = if n > 0 {\n    \"positive\"\n} else {\n    // Below zero.\n    \"zero\"\n}\n",
+            ),
+            // One in a condition does not, and one that fits stays on its line.
+            ("let a=if b{1}else if /* c */d{2}else{3}\n", "/* c */ let a = if b { 1 } else if d { 2 } else { 3 }\n"),
+            (
+                "fn g(){\nif a{f()}\n// two\nelse if (b// three\n){g()}}\n",
+                "fn g() {\n    // three\n    if a {\n        f()\n    } else if (b) {\n        // two\n        g()\n    }\n}\n",
             ),
             (
                 "@symbol( \"printf\" ) pub extern fn print(format:CString,...):CInt\n",
@@ -1919,9 +2183,20 @@ mod tests {
                 "/// What greets.\n@plugin.Contract pub trait Greeter{fn greet(self):String}\n",
                 "/// What greets.\n@plugin.Contract\npub trait Greeter {\n    fn greet(self): String\n}\n",
             ),
+            // A comment stays by the argument of an annotation that it is of; one
+            // between annotations goes above them.
+            (
+                "// above\n@http.Get(\n\"/a\", // why\n)\n// between\n@Two(\n// first\n1, b: 2,\n// last\n)\nfn a(\nx: Int, // of x\n) {\n// in it\n}\n",
+                "// above\n// between\n@http.Get(\n    \"/a\",  // why\n)\n@Two(\n    // first\n    1,\n    b: 2,\n    // last\n)\nfn a(\n    x: Int,  // of x\n) {\n    // in it\n}\n",
+            ),
+            (
+                "@Two(a: 1, // one\n) type T = {}\n\n@Two(1, /* one */ 2) enum E { A }\n@Two(1 // two\n) trait Q {}\n",
+                "@Two(\n    a: 1,  // one\n)\ntype T = {}\n\n@Two(1, /* one */ 2)\nenum E {\n    A\n}\n\n@Two(\n    1,  // two\n)\ntrait Q {}\n",
+            ),
         ];
         for (input, output) in pairs {
             assert_eq!(format(input), output, "formatting {input:?}");
+            assert_eq!(format(output), output, "formatting it again");
         }
     }
 
@@ -1939,6 +2214,13 @@ mod tests {
         );
         assert_eq!(format(&source), formatted);
         assert_eq!(format(&formatted), formatted);
+
+        let allow = "// tondo: allow W1001: kept";
+        let expected = formatted.replace("import std.console", &format!("{allow}\nimport std.console"));
+        for header in [format!("{lines}\n{allow}"), format!("{allow}\n{lines}")] {
+            assert_eq!(format(&source.replace(lines, &header)), expected);
+        }
+        assert_eq!(format(&expected), expected);
     }
 
     /// A list stays flat when it ends at column 99 or 100, and breaks at 101.

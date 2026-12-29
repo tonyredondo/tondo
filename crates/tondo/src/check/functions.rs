@@ -293,7 +293,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let members = self.types.members(error).unwrap_or_default().to_vec();
-        if members.iter().any(|&m| self.types.param(m).is_some()) {
+        if self.no_union(&members) {
             let message = format!(
                 "`{}` cannot fail, but this propagates {}. {}",
                 f.name.name,

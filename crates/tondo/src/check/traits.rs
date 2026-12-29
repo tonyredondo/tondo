@@ -1065,17 +1065,11 @@ impl<'a> Checker<'a> {
         if !self.types.unify_both(a.0, b.0, &vars, &mut map) {
             return false;
         }
-        // What each is, with those it is made of in turn; one made of itself is
-        // of no type.
+        // What each is, with those it is made of in turn.
         let mut given = map.clone();
         for ty in given.values_mut() {
             for _ in &vars {
                 *ty = self.types.subst(*ty, &map);
-            }
-            let mut left = Vec::new();
-            self.types.params_in(*ty, &mut left);
-            if left.iter().any(|param| map.contains_key(param)) {
-                return false;
             }
         }
         let open: HashMap<Ty, Ty> =
@@ -1143,8 +1137,9 @@ impl<'a> Checker<'a> {
 
     /// Whether a type has a trait if all that it leaves in `open` holds.
     fn satisfies_if(&mut self, (ty, trait_id, args): Question, open: &mut Vec<Question>) -> bool {
-        if self.is_abstract(ty) {
-            return self.bounds_of(ty).iter().any(|(t, a)| *t == trait_id && *a == args);
+        // What its bounds do not give, an `impl` for every type may.
+        if self.is_abstract(ty) && self.bounds_of(ty).iter().any(|(t, a)| *t == trait_id && *a == args) {
+            return true;
         }
         if let Some(holds) = self.arithmetic_impl(ty, trait_id) {
             return holds;
@@ -1404,25 +1399,25 @@ impl<'a> Checker<'a> {
                 if args.iter().all(|&a| self.inferred(inference, a).is_some()) {
                     continue;
                 }
-                let found: Vec<Vec<Ty>> = if self.is_abstract(actual) {
-                    self.bounds_of(actual).into_iter().filter(|(t, _)| *t == trait_id).map(|(_, a)| a).collect()
-                } else {
+                let mut found: Vec<Vec<Ty>> = Vec::new();
+                if self.is_abstract(actual) {
+                    let bounds = self.bounds_of(actual).into_iter();
+                    found.extend(bounds.filter(|(t, _)| *t == trait_id).map(|(_, a)| a));
+                }
+                if found.is_empty() {
                     let candidates: Vec<(Ty, Vec<Ty>, Vec<Ty>)> = self
                         .impls
                         .iter()
                         .filter(|i| i.trait_id == trait_id)
                         .map(|i| (i.target, i.trait_args.clone(), i.generics.clone()))
                         .collect();
-                    candidates
-                        .into_iter()
-                        .filter_map(|(target, trait_args, generics)| {
-                            let mut map = HashMap::new();
-                            self.types
-                                .matches(target, actual, &generics, &mut map)
-                                .then(|| trait_args.iter().map(|&a| self.types.subst(a, &map)).collect())
-                        })
-                        .collect()
-                };
+                    found.extend(candidates.into_iter().filter_map(|(target, trait_args, generics)| {
+                        let mut map = HashMap::new();
+                        self.types
+                            .matches(target, actual, &generics, &mut map)
+                            .then(|| trait_args.iter().map(|&a| self.types.subst(a, &map)).collect())
+                    }));
+                }
                 if let [values] = found.as_slice() {
                     for (&arg, &value) in args.iter().zip(values) {
                         self.unify(inference, arg, value);

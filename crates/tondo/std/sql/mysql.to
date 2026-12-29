@@ -3,6 +3,7 @@
 import std.encoding as __encoding
 import std.hash as __hash
 import std.math as __math
+import std.net as __net
 import std.random as __random
 import std.sync as __sync
 import std.tasks as __tasks
@@ -25,12 +26,16 @@ fn mysql(): Driver {
 /// A connection to MySQL: its wire, the sequence number of the next packet
 /// it sends, its prepared statements by their text and whether they run with
 /// a cursor, and whether results end with an OK packet rather than an EOF
-/// one. And what the answers to the last statement said of the transaction.
+/// one. The number that the server gave it, and the word that it gave the
+/// server, which tell it from any other. And what the answers to the last
+/// statement said of the transaction.
 type MySql = {
     wire: Wire
     sequence: __sync.Mutex[Int]
     kept: __sync.Map[(String, Bool), Kept]
     okEnds: Bool
+    id: Int
+    word: String
     said: __sync.Mutex[Int]
     /// Whether the last result left open a transaction that a statement
     /// began.
@@ -69,8 +74,8 @@ type Field = {
 
 /// The capabilities a connection asks for: long passwords and flags, the
 /// protocol 4.1, transactions, statements by several, results of several,
-/// plugins of authentication with long answers, and results that end with
-/// an OK packet.
+/// attributes of the connection, plugins of authentication with long answers,
+/// and results that end with an OK packet.
 const MysqlCapabilities: Int = 0x1 |
     0x4 |
     0x200 |
@@ -80,10 +85,13 @@ const MysqlCapabilities: Int = 0x1 |
     0x20000 |
     0x40000 |
     0x80000 |
+    MysqlAttributes |
     0x200000 |
     0x1000000
 
 const MysqlConnectWithDb: Int = 0x8
+
+const MysqlAttributes: Int = 0x100000
 
 const MysqlSsl: Int = 0x800
 
@@ -106,50 +114,69 @@ const MysqlCharset: Int = 45
 
 fn connectMySql(url: String): Connection ! SqlError {
     let settings = settingsOf(url, 3306)?
-    let plain = reached(settings)?
+    let plain = reached(settings, settings.host)?
+    let server = plain.remoteAddress()
+    let opened = openedMySql(settings, plain)?
+    let session = opened with { wire: opened.wire.opened() }
+    let connection = Connection {
+        run: (statement): Outcome ! SqlError { session.run(statement)? }
+        rows: (statement): Cursor ! SqlError { session.rows(statement)? }
+        close: () => session.goodbye()
+        left: () => session.left()
+        holds: () => session.holds.load()
+        asked: (): Int ! SqlError { session.asked()? }
+        advice: ". A definition, as CREATE or ALTER, commits the transaction in MySQL: run it outside one"
+    }
+    stopping(connection, session.wire, (): !SqlError { endConnection(server, settings, session)? })
+}
+
+/// Ask the same server to end the connection before we close it. Stopping
+/// just the current query would let the next statement in the text run.
+/// A proxy can give a number that belongs to another connection. Require
+/// the attribute sent at login too. Without a match the subquery gives
+/// NULL and the server has no connection to end.
+fn endConnection(server: __net.Address, settings: Settings, session: MySql): !SqlError {
+    if session.word.isEmpty() {
+        return
+    }
+    let again = settings.renewed(__time.seconds(1))
+    let other = openedMySql(again, reached(again, server.ip)?)?
+    defer other.goodbye()
+    let text =
+        "SET @tondo = (SELECT processlist_id FROM performance_schema.session_account_connect_attrs WHERE processlist_id = {session.id} AND attr_name = 'tondo' AND attr_value = '{session.word}'); KILL @tondo"
+    other.command(3, text.bytes())?
+    other.rest(true)?
+}
+
+/// Says goodbye, with COM_QUIT, and closes.
+fn MySql.goodbye(self) {
+    defer self.wire.close()
+    _ = self.command(1, [])
+}
+
+/// A connection that authenticated, whose waits are still bound by its opening.
+fn openedMySql(settings: Settings, plain: __net.Stream): MySql ! SqlError {
     let first = MySql {
         wire: Wire.of(plain, settings.opening)
         sequence: __sync.Mutex(0)
         kept: __sync.Map[(String, Bool), Kept]()
         okEnds: false
+        id: 0
+        word: ""
         said: __sync.Mutex(0)
         holds: __sync.Atomic(false)
     }
-    let greeting = first.packet()?
-    if greeting.get(0) == Byte(255u8) {
-        fail mysqlError(greeting, connecting: true)
-    }
-    // The greeting: its version, the connection's id, the first part of the
-    // nonce, the server's capabilities, and the rest of the nonce and the
-    // plugin it expects.
-    var at = 1
-    _ = cstringAt(greeting, var at)
-    at += 4
-    if at + 11 > greeting.length() {
-        fail unread("a greeting")
-    }
-    var nonce = greeting.slice(at, at + 8) ?? []
-    at += 9
-    var capabilities = unsigned(greeting, at, 2)
-    at += 2
-    var plugin = "mysql_native_password"
-    if at < greeting.length() {
-        if at + 16 > greeting.length() {
-            fail unread("a greeting")
-        }
-        capabilities = capabilities | (unsigned(greeting, at + 3, 2) << 16)
-        let length = Int(greeting[at + 5])
-        at += 16
-        let rest = (length - 8).max(13)
-        nonce.extend(greeting.slice(at, at + rest - 1) ?? [])
-        at += rest
-        plugin = cstringAt(greeting, var at)
-    }
+    let (id, capabilities, plugin, nonce) = mysqlGreeting(first.packet()?)?
     var asked = MysqlCapabilities & capabilities
     if not settings.database.isEmpty() {
         asked = asked | MysqlConnectWithDb
     }
-    var session = first with { okEnds: asked & MysqlDeprecateEof != 0 }
+    let word = if asked & MysqlAttributes != 0 {
+        __encoding.hexEncode(__random.entropy(16))
+    } else {
+        ""
+    }
+    var session = first with { okEnds: asked & MysqlDeprecateEof != 0, id, word }
     var secure = false
     var exposed = settings.exposed(plain)
     if tlsWanted(settings, plain) {
@@ -176,6 +203,10 @@ fn connectMySql(url: String): Connection ! SqlError {
         response.extend(cstring(settings.database))
     }
     response.extend(cstring(plugin))
+    if asked & MysqlAttributes != 0 {
+        let named = lengthEncodedBytes("tondo".bytes())
+        response.extend(lengthEncodedBytes(named.concat(lengthEncodedBytes(word.bytes()))))
+    }
     session.send(response)?
     match session.authenticate(settings.password, plugin, nonce, secure, exposed) {
         ok(_) => {}
@@ -184,20 +215,42 @@ fn connectMySql(url: String): Connection ! SqlError {
             fail error
         }
     }
-    session = session with { wire: session.wire.opened() }
-    Connection {
-        run: (statement): Outcome ! SqlError { session.run(statement)? }
-        rows: (statement): Cursor ! SqlError { session.rows(statement)? }
-        close: () {
-            defer session.wire.close()
-            // COM_QUIT.
-            _ = session.command(1, [])
-        }
-        left: () => session.left()
-        holds: () => session.holds.load()
-        asked: (): Int ! SqlError { session.asked()? }
-        advice: ". A definition, as CREATE or ALTER, commits the transaction in MySQL: run it outside one"
+    session
+}
+
+/// The server's connection number, capabilities and authentication challenge.
+fn mysqlGreeting(greeting: Array[Byte]): (Int, Int, String, Array[Byte]) ! SqlError {
+    if greeting.get(0) == Byte(255u8) {
+        fail mysqlError(greeting, connecting: true)
     }
+    // The greeting: its version, the connection's id, the first part of the
+    // nonce, the server's capabilities, and the rest of the nonce and the
+    // plugin it expects.
+    var at = 1
+    _ = cstringAt(greeting, var at)
+    let id = unsigned(greeting, at, 4)
+    at += 4
+    if at + 11 > greeting.length() {
+        fail unread("a greeting")
+    }
+    var nonce = greeting.slice(at, at + 8) ?? []
+    at += 9
+    var capabilities = unsigned(greeting, at, 2)
+    at += 2
+    var plugin = "mysql_native_password"
+    if at < greeting.length() {
+        if at + 16 > greeting.length() {
+            fail unread("a greeting")
+        }
+        capabilities = capabilities | (unsigned(greeting, at + 3, 2) << 16)
+        let length = Int(greeting[at + 5])
+        at += 16
+        let rest = (length - 8).max(13)
+        nonce.extend(greeting.slice(at, at + rest - 1) ?? [])
+        at += rest
+        plugin = cstringAt(greeting, var at)
+    }
+    (id, capabilities, plugin, nonce)
 }
 
 /// What the last statement did to the transaction: the status of a result

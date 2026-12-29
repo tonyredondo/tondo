@@ -376,23 +376,9 @@ fn countOf(value: __reflect.Value, info: __reflect.TypeInfo): Int {
 /// field described by hand, or of a type with no order.
 fn boundsOf(field: __reflect.FieldInfo, value: __reflect.Value, path: String): Array[Violation?] {
     let (min, max) = (field.annotation[Min](), field.annotation[Max]())
-    if min.isNone() and max.isNone() {
-        return []
-    }
-    let text = "{value}"
-    let number = Float.parse(text) ?? 0.0
-    let shown = (bound: Float): String {
-        if text.contains(".") { "{bound}" } else { "{bound}".removeSuffix(".0") }
-    }
     [
-        min.andThen(
-            rule => __rules
-                .atLeast(path, number, rule.value)
-                .map(_ => least(path, shown(rule.value))),
-        ),
-        max.andThen(
-            rule => __rules.atMost(path, number, rule.value).map(_ => most(path, shown(rule.value))),
-        ),
+        min.andThen(rule => __rules.atLeastAsFloat(path, value, rule.value)),
+        max.andThen(rule => __rules.atMostAsFloat(path, value, rule.value)),
     ]
 }
 
@@ -445,12 +431,4 @@ fn keyOf(value: __reflect.Value, info: __reflect.TypeInfo): String {
         }
         _ => "{value}"
     }
-}
-
-fn least(path: String, bound: String): Violation {
-    Violation { path: path, message: "must be at least {bound}" }
-}
-
-fn most(path: String, bound: String): Violation {
-    Violation { path: path, message: "must be at most {bound}" }
 }

@@ -1,0 +1,33 @@
+// An annotation takes its arguments in the order of a call (11.3, 27.13): one
+// with no name goes before those with it. The error gives the order to write,
+// where the two are not the same field.
+
+import std.protobuf
+import std.validate
+
+annotation Column = {
+    name: String
+    size: Int = 0
+    unique: Bool = false
+}
+
+type Row = {
+    @protobuf.Field(name: "key", 7)
+    id: Int
+    @protobuf.Field(3)
+    @Column(unique: true, "text", 20)
+    text: String
+    @protobuf.Field(1)
+    @validate.Length(min: 1, 5)
+    note: String
+    @protobuf.Field(2, name: "last")
+    @Column("last", unique: true)
+    last: String
+}
+
+fn main() {}
+
+// expect-error: E1102 positional arguments must come before named ones: write `@protobuf.Field(7, name: "key")`
+// expect-error: E1102 positional arguments must come before named ones: write `@Column("text", 20, unique: true)`
+// expect-error: E1102 positional arguments must come before named ones
+// expect-error: E1102 field `min` is initialized more than once

@@ -103,6 +103,75 @@ fn says_errors_as_json() {
     );
 }
 
+/// An allowance still silences the same import after sorting. The comments
+/// in a header and an expression stay with the innermost unit (21.4).
+#[test]
+fn fmt_keeps_comments_and_the_warning_an_import_allows() {
+    let dir = scratch("fmt-comment-owners");
+    let file = dir.join("readings.to");
+    let source = r#"// Sample readings.
+// tondo: allow W1001: kept for the next measurement
+// The interval will use this module.
+import std.time
+import std.console
+
+fn readings(): // In order of arrival.
+Array[Int] {
+    [1, (
+        // Second sensor.
+        2
+    )]
+}
+
+/// Print the readings.
+fn main() {
+    console.println("{readings()}")
+}
+"#;
+    let expected = r#"// Sample readings.
+import std.console
+// tondo: allow W1001: kept for the next measurement
+// The interval will use this module.
+import std.time
+
+// In order of arrival.
+fn readings(): Array[Int] {
+    [
+        1,
+        // Second sensor.
+        (2),
+    ]
+}
+
+/// Print the readings.
+fn main() {
+    console.println("{readings()}")
+}
+"#;
+    let check = || {
+        let (report, status) = json(&dir, &["check", "--json", "readings.to"]);
+        assert_eq!(status, 0, "{report}");
+        assert_eq!(report["diagnostics"], json!([]), "{report}");
+        let silenced = report["silenced"].as_array().unwrap();
+        assert_eq!(silenced.len(), 1, "{report}");
+        assert_eq!(silenced[0]["code"], "W1001", "{report}");
+    };
+    for input in [
+        source.to_owned(),
+        source.replace("// The interval", "\n// The interval"),
+        source.replace("import std.time", "\nimport std.time"),
+    ] {
+        std::fs::write(&file, input).unwrap();
+        check();
+        let (_, err, status) = tondo(&dir, &["fmt", "readings.to"]);
+        assert_eq!(status, 0, "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), expected);
+        check();
+        let (_, err, status) = tondo(&dir, &["fmt", "--check", "readings.to"]);
+        assert_eq!(status, 0, "{err}");
+    }
+}
+
 #[test]
 fn fmt_directories_in_argument_and_path_order() {
     let dir = scratch("fmt-directories");

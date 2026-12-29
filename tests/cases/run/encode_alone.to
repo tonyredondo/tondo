@@ -1,0 +1,60 @@
+// The compiler writes `Encode` for a type whose parts have it, and `Decode`
+// for one whose parts have that (standard library 14.6), each apart: a record
+// that holds a type with one of its own and not the other has that one.
+
+import std.console
+import std.json
+import std.serialization
+
+type Tags = {
+    items: Set[String]
+}
+
+impl serialization.Encode for Tags {
+    fn encode[S: serialization.Sink](self, out: S) {
+        out.int(self.items.length())
+    }
+}
+
+type Size = {
+    of: Set[Int]
+}
+
+impl serialization.Decode for Size {
+    fn decode[S: serialization.Source](
+        input: S,
+        first: serialization.Event,
+    ): Size ! serialization.Error {
+        Size { of: [serialization.Decode.decode[Int](input, first)?].toSet() }
+    }
+}
+
+type Post = {
+    title: String
+    tags: Tags
+    next: Array[Post]
+}
+
+enum Seen {
+    One(Post)
+    Many(Array[Tags?])
+}
+
+type Shape[T] = {
+    size: Size
+    of: T
+}
+
+fn main() {
+    let post = Post { title: "a", tags: Tags { items: ["x", "y"].toSet() }, next: [] }
+    console.println(json.encode(post).expect("json"))
+    console.println(json.encode(Seen.One(post)).expect("json"))
+    console.println(json.encode(Seen.Many([none, some(post.tags)])).expect("json"))
+    let shape = json.decode[Shape[String]](r"""{"size": 3, "of": "b"}""").expect("json")
+    console.println("{shape.size.of.contains(3)} {shape.of}")
+}
+
+// expect-stdout: {"title":"a","tags":2,"next":[]}
+// expect-stdout: {"One":{"title":"a","tags":2,"next":[]}}
+// expect-stdout: {"Many":[null,2]}
+// expect-stdout: true b

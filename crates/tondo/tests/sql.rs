@@ -1335,8 +1335,9 @@ fn packet(sequence: Int, body: Array[Byte]): Array[Byte] {
     bytes([body.length(), 0, 0, sequence]).concat(body)
 }
 
-fn mysql(stream: net.Stream): !net.NetError {
-    let capabilities = 0x200 | 0x2000 | 0x8000 | 0x10000 | 0x80000
+/// Greets a connection, and takes whoever it is.
+fn greets(stream: net.Stream): !net.NetError {
+    let capabilities = 0x200 | 0x2000 | 0x8000 | 0x10000 | 0x80000 | 0x100000
     let greeting = bytes([10])
         .concat("8.4.0\0".bytes())
         .concat(bytes([1, 0, 0, 0]))
@@ -1348,6 +1349,10 @@ fn mysql(stream: net.Stream): !net.NetError {
     stream.writeBytes(packet(0, greeting))?
     _ = stream.read()?
     stream.writeBytes(packet(2, bytes([0, 0, 0, 2, 0, 0, 0])))?
+}
+
+fn mysql(stream: net.Stream): !net.NetError {
+    greets(stream)?
     // The statement: its id, and no columns nor parameters told yet.
     _ = stream.read()?
     stream.writeBytes(packet(1, bytes([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])))?
@@ -1407,6 +1412,32 @@ test aSilentServerIsAskedToStopForASecond {
     assert(asked.load(), "the server was not asked to stop it")
 }
 
+/// As `silent`, for MySQL, and ends once both connections were closed.
+fn silentMysql(listener: net.Listener): !net.NetError {
+    let stream = listener.accept()?
+    greets(stream)?
+    _ = stream.read()?
+    stream.writeBytes(packet(1, bytes([0, 0, 0, 2, 0, 0, 0])))?
+    let other = listener.accept()?
+    _ = other.readAll()?
+    _ = stream.readAll()?
+    listener.close()
+}
+
+test aSilentMysqlIsAskedToStopForASecond {
+    let listener = net.listen("127.0.0.1", 0)?
+    let port = listener.address().port
+    let server = spawn silentMysql(listener)
+    let db = sql.open("mysql://ada@127.0.0.1:{port}/app", connections: 1)?
+    _ = db.execute("FIRST")?
+    let began = time.now()
+    stopped(within time.milliseconds(300) { db.execute("SECOND").isOk() })
+    // Time is what is under test: a second more, and not the five of a cleanup.
+    let spent = began.elapsed()
+    assert(spent >= time.seconds(1) and spent < time.seconds(4), "{spent}")
+    server.wait()?
+}
+
 /// Its five seconds are real, as the rows leave the clock no pause.
 test rowsThatNeverPauseAreLeft {
     leaves(served("mysql", mysql)?)?
@@ -1423,6 +1454,7 @@ fn a_read_is_left_in_five_seconds() {
             "fiveSecondsForNextAndClose",
             "aDeadlineEndsRowsThatNeverPause",
             "aSilentServerIsAskedToStopForASecond",
+            "aSilentMysqlIsAskedToStopForASecond",
             "rowsThatNeverPauseAreLeft",
         ],
     );
@@ -2106,6 +2138,7 @@ infinity | infinity | infinity
 
 /// A statement that a cancel or a deadline cut ends in the server too, which
 /// would go on with it for an hour, and lets go of what its transaction held.
+/// Each server has its `STATEMENTS`, `NAP` and `NAPS`.
 const STOPS: &str = r#"
 import std.env
 import std.sql
@@ -2115,7 +2148,7 @@ import std.time
 fn until(db: sql.Database, mark: String, running: Bool): !sql.SqlError {
     for {
         let count = db.queryOne[Int](
-            "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND pid <> pg_backend_pid() AND query LIKE {"%{mark}%"}",
+            "SELECT count(*) FROM STATEMENTS LIKE {"%{mark}%"}",
         )?
         if (count > 0) == running {
             return
@@ -2133,7 +2166,7 @@ fn ended(db: sql.Database, mark: String) {
 }
 
 fn reads(db: sql.Database): !sql.SqlError {
-    for row in db.rows[String]("SELECT pg_sleep(n * 3600)::text /* by rows */ FROM generate_series(0, 1) AS n")? {
+    for row in db.rows[String]("NAPS /* by rows */")? {
         _ = row?
     }
 }
@@ -2147,7 +2180,7 @@ fn main(): !sql.SqlError {
 
     let job = spawn db.transaction((tx): !sql.SqlError {
         _ = tx.execute("UPDATE stops SET v = 2")?
-        _ = tx.execute("SELECT pg_sleep(3600) /* by execute */")?
+        _ = tx.execute("NAP /* by execute */")?
     })
     until(watch, "by execute", true)?
     job.cancel()
@@ -2156,7 +2189,7 @@ fn main(): !sql.SqlError {
     assert(watch.execute("UPDATE stops SET v = v + 10")?.affected == 1)
     assert(watch.queryOne[Int]("SELECT v FROM stops")? == 11)
 
-    let query = spawn db.query[String]("SELECT pg_sleep(3600)::text /* by query */")
+    let query = spawn db.query[String]("NAP /* by query */")
     until(watch, "by query", true)?
     query.cancel()
     ended(watch, "by query")
@@ -2165,9 +2198,208 @@ fn main(): !sql.SqlError {
     assert((within time.seconds(1) { reads(db).isOk() }).isErr())
     ended(watch, "by rows")
 
+    // The statements after the one that was cut do not run.
+    let text = spawn db.execute("NAP /* by text */; UPDATE stops SET v = 100")
+    until(watch, "by text", true)?
+    text.cancel()
+    ended(watch, "by text")
+    ended(watch, "SET v = 100")
+    assert(watch.queryOne[Int]("SELECT v FROM stops")? == 11)
+
     assert(db.queryOne[Int]("SELECT 7")? == 7)
     _ = watch.execute("DROP TABLE stops")?
     db.close()
+    watch.close()
+}
+"#;
+
+/// MySQL ends no connection but the one that was cut, on a server that keeps
+/// the words that connections give. A relay gives the driver the number of
+/// another connection of its account, with or without attributes. That one
+/// waits for a lock, so what it answers says whether it was spared.
+const SPARES: &str = r#"
+import std.env
+import std.net
+import std.sql
+import std.sync
+import std.time
+import std.url
+
+fn take(stream: net.Stream, count: Int): Array[Byte]? {
+    var out: Array[Byte] = []
+    for out.length() < count {
+        match stream.read(count - out.length()) {
+            ok(some(bytes)) => out.extend(bytes)
+            _ => return none
+        }
+    }
+    out
+}
+
+/// The next packet, with its head.
+fn packet(stream: net.Stream): Array[Byte]? {
+    let head = take(stream, 4)?
+    let length = Int(head[0]) + Int(head[1]) * 256 + Int(head[2]) * 65536
+    head.concat(take(stream, length)?)
+}
+
+/// What the server says, until it hangs up: the client then hangs up too, which
+/// ends the read that waits for it, as a close here would not.
+fn back(server: net.Stream, client: net.Stream) {
+    for {
+        match server.read() {
+            ok(some(bytes)) => if client.writeBytes(bytes).isErr() {
+                break
+            }
+            _ => break
+        }
+    }
+    _ = client.closeWrite()
+}
+
+/// Passes a connection on, with its greeting and each packet of the client
+/// as these leave them.
+fn passes(
+    client: net.Stream,
+    at: url.Url,
+    greeting: fn(Array[Byte]): Array[Byte],
+    sent: fn(Array[Byte]): Array[Byte],
+): !net.NetError {
+    let server = net.connect(at.host, at.port ?? 3306)?
+    client.writeBytes(greeting(packet(server) ?? []))?
+    let backwards = spawn back(server, client)
+    for {
+        match packet(client) {
+            some(whole) => server.writeBytes(sent(whole))?
+            none => break
+        }
+    }
+    backwards.cancel()
+    _ = server.close()
+    _ = client.close()
+}
+
+/// Where the number of the connection is in a greeting, after its version.
+fn numberAt(greeting: Array[Byte]): Int {
+    var at = 5
+    for greeting[at] != Byte(0u8) {
+        at += 1
+    }
+    at + 1
+}
+
+fn numbered(greeting: Array[Byte], id: Int): Array[Byte] {
+    var out = greeting
+    let at = numberAt(greeting)
+    for index in 0..4 {
+        out[at + index] = Byte(UInt8.wrapping(id >> (index * 8)))
+    }
+    out
+}
+
+/// A server that takes no attributes: the fifth bit of the third byte.
+fn without(greeting: Array[Byte]): Array[Byte] {
+    var out = greeting
+    let at = numberAt(greeting) + 18
+    out[at] = Byte(UInt8.wrapping(Int(out[at]) & 0xef))
+    out
+}
+
+fn through(at: url.Url, listener: net.Listener): String {
+    let place = "@{at.host}:{at.port ?? 3306}/"
+    let text = env.get("DATABASE_URL") ?? ""
+    assert(text.contains(place), "a URL with no {place}")
+    text.replace(place, "@127.0.0.1:{listener.address().port}/")
+}
+
+fn waits(db: sql.Database, lock: String): Int ! sql.SqlError {
+    db.queryOne[Int](sql.raw("SELECT get_lock('{lock}', 3600)"))?
+}
+
+type Seen = {
+    id: Int
+}
+
+/// The connection that waits for a lock, once it does.
+fn waiting(watch: sql.Database, lock: String): Seen ! sql.SqlError {
+    for {
+        let found = watch.query[Seen](
+            "SELECT id FROM information_schema.processlist WHERE state = 'User lock' AND info LIKE {"%{lock}%"}",
+        )?
+        match found.first() {
+            some(seen) => return seen
+            none => time.sleep(time.milliseconds(5))
+        }
+    }
+}
+
+/// Whether the second connection sent the request to the server.
+fn asks(listener: net.Listener, at: url.Url): Bool ! net.NetError {
+    let did = sync.Atomic(false)
+    let edit = (whole: Array[Byte]): Array[Byte] {
+        let text = String.fromBytes(whole.slice(5, whole.length()) ?? []) ?? ""
+        if text.startsWith("SET @tondo") {
+            did.store(true)
+        }
+        whole
+    }
+    passes(listener.accept()?, at, greeting => greeting, edit)?
+    did.load()
+}
+
+/// Cuts a statement whose connection the relay calls by the number
+/// of the one that waits in `other`, which then has to get its lock. Says
+/// whether anything was asked, as the driver gives it a second and a busy
+/// machine may take longer.
+fn cuts(watch: sql.Database, at: url.Url, other: sql.Database, whose: String): Bool ! (net.NetError | sql.SqlError) {
+    // The connections of the round before may still hold them as they end.
+    assert(watch.queryOne[Int]("SELECT get_lock('other', 600) + get_lock('mine', 600)")? == 2)
+    let spared = spawn waits(other, "other")
+    let seen = waiting(watch, "other")?
+    let listener = net.listen("127.0.0.1", 0)?
+    let db = spawn sql.open(through(at, listener), connections: 1)
+    let first = listener.accept()?
+    let mine = spawn passes(first, at, greeting => numbered(greeting, seen.id), whole => whole)
+    let cut = spawn waits(db.wait()?, "mine")
+    _ = waiting(watch, "mine")?
+    let asking = spawn asks(listener, at)
+    cut.cancel()
+    // Nothing comes after the cut: where nothing was asked, nobody waits for it.
+    listener.close()
+    let did = asking.wait() ?? false
+    _ = mine.wait()
+    _ = watch.queryOne[Int]("SELECT release_lock('other') + release_lock('mine')")?
+    match spared.wait() {
+        ok(got) => assert(got == 1, "{whose}: {got}")
+        // `check` runs a program again for some words, as those of this error.
+        err(_) => panic("{whose} was ended too")
+    }
+    did
+}
+
+fn spares(watch: sql.Database, at: url.Url, other: sql.Database, whose: String): !(net.NetError | sql.SqlError) {
+    for not cuts(watch, at, other, whose)? {}
+}
+
+fn main(): !(net.NetError | sql.SqlError | url.UrlError) {
+    let text = env.get("DATABASE_URL") ?? ""
+    let at = url.parse(text)?
+    let watch = sql.open(text, connections: 1)?
+    assert(watch.queryOne[Int]("SELECT @@performance_schema")? == 1, "a server that keeps no words")
+
+    let same = sql.open(text, connections: 1)?
+    spares(watch, at, same, "another client")?
+    same.close()
+
+    let listener = net.listen("127.0.0.1", 0)?
+    let opening = spawn sql.open(through(at, listener), connections: 1)
+    let relay = spawn passes(listener.accept()?, at, without, whole => whole)
+    let plain = opening.wait()?
+    spares(watch, at, plain, "a client with no attributes")?
+    plain.close()
+    _ = relay.wait()
+    listener.close()
+
     watch.close()
 }
 "#;
@@ -2179,7 +2411,11 @@ fn postgres() {
     check("postgres-fails", "TONDO_TEST_POSTGRES", FAILS, "");
     check("postgres-rows", "TONDO_TEST_POSTGRES", ROWS, ROWS_GIVEN);
     check("postgres-times", "TONDO_TEST_POSTGRES", TIMES, TIMES_READ);
-    check("postgres-stops", "TONDO_TEST_POSTGRES", STOPS, "");
+    let stops = STOPS
+        .replace("STATEMENTS", "pg_stat_activity WHERE state = 'active' AND pid <> pg_backend_pid() AND query")
+        .replace("NAPS", "SELECT pg_sleep(n * 3600)::text FROM generate_series(0, 1) AS n")
+        .replace("NAP", "SELECT pg_sleep(3600)::text");
+    check("postgres-stops", "TONDO_TEST_POSTGRES", &stops, "");
 }
 
 #[test]
@@ -2188,6 +2424,12 @@ fn mysql() {
     check("mysql-ends", "TONDO_TEST_MYSQL", ENDS, "");
     check("mysql-fails", "TONDO_TEST_MYSQL", FAILS, "");
     check("mysql-rows", "TONDO_TEST_MYSQL", ROWS_MYSQL, ROWS_MYSQL_GIVEN);
+    let stops = STOPS
+        .replace("STATEMENTS", "information_schema.processlist WHERE id <> connection_id() AND info")
+        .replace("NAPS", "SELECT concat(sleep(n * 3600)) FROM (SELECT 0 AS n UNION SELECT 1) AS naps")
+        .replace("NAP", "SELECT concat(sleep(3600))");
+    check("mysql-stops", "TONDO_TEST_MYSQL", &stops, "");
+    check("mysql-spares", "TONDO_TEST_MYSQL", SPARES, "");
 }
 
 /// SQLite in the orders of the tasks: who waits for a lock, and for whom.

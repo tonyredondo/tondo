@@ -187,6 +187,16 @@ each directory's files in the order of their paths. It leaves out names that
 start with a dot, symbolic links, `target/` and `vendor/`, and an empty
 directory succeeds.
 
+When imports change order, the opening comment stays at the top of the
+file even if the first import follows it immediately. Put a comment about
+that import on its line to keep them together. A `// tondo: allow` above
+an import moves with it, along with any intervening comments. The
+formatter removes blank lines between the directive and the import.
+
+If no list or block takes a comment in an expression or declaration header,
+`tondo fmt` puts it above the smallest unit that contains it. For example,
+a line comment inside a parenthesized array element goes above that element.
+
 In CI, `tondo fmt --check --recursive .` writes nothing and fails when a file of
 the tree is not formatted; the short flags are written apart, `-c -r`.
 `tondo fmt --compact` prints each file in fewer tokens, for a model's context,

@@ -110,8 +110,7 @@ impl Checker<'_> {
         if !self.types.unify_both(ty, with, &vars, &mut map) {
             return None;
         }
-        // Each as far as the others say what it is; one that holds itself is
-        // no type.
+        // Each as far as the others say what it is.
         let whole = |types: &mut Types, mut ty: Ty| {
             for _ in 0..vars.len() {
                 ty = types.subst(ty, &map);
@@ -119,9 +118,6 @@ impl Checker<'_> {
             ty
         };
         let ty = whole(&mut self.types, ty);
-        if self.params_of(ty).iter().any(|param| map.contains_key(param)) {
-            return None;
-        }
         Some(self.bounded(ty, &vars, None, whole))
     }
 
@@ -272,7 +268,7 @@ impl Checker<'_> {
     /// The implementation of the package that gives a type a trait; none for a
     /// bound, for what the language gives and for another package's.
     fn given_by(&mut self, (ty, id, args): &Question) -> Option<String> {
-        if self.is_abstract(*ty) {
+        if self.is_abstract(*ty) && self.bounds_of(*ty).iter().any(|(t, a)| t == id && a == args) {
             return None;
         }
         let at = self.impl_candidates(*id, *ty).into_iter().find(|&at| {

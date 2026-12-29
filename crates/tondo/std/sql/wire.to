@@ -291,9 +291,9 @@ fn placeOf(url: String): (String, String?) {
     }
 }
 
-/// A plain connection to the server of the settings.
-fn reached(settings: Settings): __net.Stream ! SqlError {
-    match __net.connect(settings.host, settings.port, timeout: settings.opening.left()?) {
+/// A plain connection to the server of the settings, at `host`.
+fn reached(settings: Settings, host: String): __net.Stream ! SqlError {
+    match __net.connect(host, settings.port, timeout: settings.opening.left()?) {
         ok(stream) => stream
         err(error) => fail settings.opening.failed(error)
     }
