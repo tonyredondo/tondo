@@ -19577,7 +19577,10 @@ fn two_dumps_tell_what_changed_past_the_start_of_a_value() {
         console.println(\"{round}\")\n        _ = console.readLine()\n    }\n    still[0] = 2\n    \
         match deep {\n        Chain.End => console.println(\"end\")\n        \
         Chain.Link(_, _) => console.println(\"{items} {still} {few}\")\n    }\n}\n";
-    std::fs::write(dir.join("apart.to"), format!("import std.console\n\n{CHAINED}\n{program}")).unwrap();
+    let source = format!("import std.console\n\n{CHAINED}\n{program}");
+    let line = source.lines().position(|line| line.contains("console.readLine()")).unwrap() + 1;
+    let read = format!("apart.to:{line} in main");
+    std::fs::write(dir.join("apart.to"), source).unwrap();
     let tondo = |args: &[&str]| {
         let output = common::command(env!("CARGO_BIN_EXE_tondo")).args(args).current_dir(&dir).output().unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -19592,12 +19595,16 @@ fn two_dumps_tell_what_changed_past_the_start_of_a_value() {
             .spawn()
             .unwrap(),
     );
-    let pid = child.id().to_string();
     let mut said = BufReader::new(child.stdout.take().unwrap()).lines();
     for round in ["0", "1"] {
-        // It changed them, and waits for its input.
+        // The line can reach us before main waits for its input. The diff
+        // compares bindings only at the same place in both dumps.
         assert_eq!(said.next().unwrap().unwrap(), round);
-        tondo(&["dump", &pid, "--output", &format!("{round}.json")]);
+        let file = dir.join(format!("{round}.json"));
+        until("main waiting in console.readLine", || {
+            let tasks = until_waiting(child.id(), 1, &file);
+            (tasks[0]["at"] == read).then_some(())
+        });
         std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"\n").unwrap();
     }
     assert!(said.next().unwrap().unwrap().starts_with("[0, 0, "));
