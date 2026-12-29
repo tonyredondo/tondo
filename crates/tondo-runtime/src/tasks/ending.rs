@@ -186,15 +186,19 @@ pub(super) fn library_stopped() {
 /// Waits at a `pace` until `by`, asked again each time, as a `within` may end
 /// before its deadline, or until it is `done`. The time that no task could run
 /// in counts in `held`, which the wait has besides (`stands_still`), and so does
-/// that in which a test held one.
-fn wait_until(held: &mut Duration, pace: Duration, by: impl Fn() -> Instant, done: impl Fn() -> bool) {
+/// that in which a test held one. Returns whether the wait ended by `done`.
+fn wait_until(held: &mut Duration, pace: Duration, by: impl Fn() -> Instant, done: impl Fn() -> bool) -> bool {
     let mut now = Instant::now();
-    while !done() && now < by() + *held {
+    while !done() {
+        if now >= by() + *held {
+            return false;
+        }
         let looked = now;
         let none_held = super::stalls::none_held(|| std::thread::sleep(pace));
         now = Instant::now();
         *held += if none_held { stands_still(looked, now) } else { now - looked };
     }
+    true
 }
 
 /// For how long the program stood still between `from` and `to`, which is now:
@@ -477,12 +481,15 @@ fn leaves(status: i32, left: Option<String>) -> ! {
 pub(crate) fn ends_untaken(status: i32, grace: Duration, taken: impl Fn() -> bool + Send + 'static) {
     let from = Instant::now() + grace;
     // With no thread to be had, a second signal ends it.
-    let _ = try_spawn_thread(Some(64 * 1024), move || {
-        wait_until(&mut Duration::default(), PACE, || from + PANIC_GRACE, &taken);
-        if !taken() {
-            cut_short(status);
-        }
-    });
+    let _ = try_spawn_thread(Some(64 * 1024), move || watch_signal(status, from + PANIC_GRACE, taken));
+}
+
+/// Ends the program if the worker has not taken the signal by its deadline.
+fn watch_signal(status: i32, by: Instant, taken: impl Fn() -> bool) {
+    // Once taken, another look could find a later signal still waiting for its turn.
+    if !wait_until(&mut Duration::default(), PACE, || by, taken) {
+        cut_short(status);
+    }
 }
 
 /// `ends_untaken`, for a signal whose own thread writes the end of the run and then
@@ -748,6 +755,22 @@ pub(super) fn is_over(over: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The worker takes the first signal. Another is pending by the next look.
+    /// Only the second watch may end the program, with its own status.
+    #[test]
+    fn a_taken_signal_leaves_the_next_to_its_own_watch() {
+        let path = "tasks::ending::tests::a_taken_signal_leaves_the_next_to_its_own_watch";
+        if !crate::alone_in_process(path, |status, out, err| {
+            assert_eq!(status.code(), Some(130), "{out}{err}");
+        }) {
+            return;
+        }
+        let first = std::cell::Cell::new(true);
+        watch_signal(143, Instant::now() + PANIC_GRACE, || first.replace(false));
+        assert!(!first.get());
+        watch_signal(130, Instant::now(), || false);
+    }
 
     /// With no thread to be had at the panic its cleanups run with no time,
     /// and the end asks again. The end of the process is what is asked for,
