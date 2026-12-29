@@ -13,8 +13,9 @@
 //   are sequentially consistent, each a step of its own here.
 // - The thread is counted before it says that it waits, and is no longer once it said
 //   that it is back.
-// - No wait runs out: that of a second for the collection would end the program for
-//   lack of memory, and the dump's for the threads goes on without the one that runs.
+// - No wait runs out, nor is the collection refused a stop so often that the thread
+//   gives up: either would end the program for lack of memory. Nor does the dump's for
+//   the threads, which goes on without the one that runs.
 // - The collection takes no lock that the thread holds.
 import std.model
 

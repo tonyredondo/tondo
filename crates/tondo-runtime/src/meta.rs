@@ -517,6 +517,11 @@ pub(crate) mod asked {
         TIMES.load(Ordering::Relaxed)
     }
 
+    /// There is memory again for the thread that has none.
+    pub(crate) fn gives_again() {
+        REFUSED.store(0, Ordering::SeqCst);
+    }
+
     /// Runs `work` with no memory for this thread: of one thread at a time.
     pub(crate) fn with_none<T>(work: impl FnOnce() -> T) -> T {
         REFUSED.store(crate::tasks::this_thread(), Ordering::SeqCst);

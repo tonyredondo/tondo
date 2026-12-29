@@ -129,6 +129,9 @@ pub(crate) fn remember(cell: *const u8, kind: Kind) {
         start_collector();
     }
     let mut registry = registry();
+    if registry.cells.len() == registry.cells.capacity() {
+        registry = with_room(registry);
+    }
     let serial = registry.serial;
     registry.serial += 1;
     registry.cells.insert(cell as usize, serial << 8 | kind as u64);
@@ -146,6 +149,24 @@ pub(crate) fn remember(cell: *const u8, kind: Kind) {
             false => wake_collector(),
         }
     }
+}
+
+/// The registry with room for one cell more. Its map may be the largest block that a
+/// program asks for: where there is no memory for it, the lock is let go of while the
+/// garbage is collected, as the collection takes it.
+#[cold]
+#[inline(never)]
+fn with_room(mut all: MutexGuard<'static, Registry>) -> MutexGuard<'static, Registry> {
+    // An allocation refused meanwhile waits for no collection.
+    let busy = Busy::enter();
+    if all.cells.try_reserve(1).is_ok() {
+        return all;
+    }
+    drop((all, busy));
+    collect_for_memory();
+    let (mut all, _busy) = (registry(), Busy::enter());
+    all.cells.reserve(1);
+    all
 }
 
 /// How many thresholds of new cells make the threads that add more wait.
@@ -1457,6 +1478,46 @@ mod tests {
 
     unsafe extern "C" fn release_four(value: *mut u8) {
         (0..4).for_each(|n| unsafe { release_held(value.add(n * 24)) });
+    }
+
+    /// The map of the cells grows where there is no memory but what the garbage holds,
+    /// which a collection gives back: the thread waits for it without the lock that the
+    /// collection takes. It waited with it, in vain, and the program ended.
+    #[test]
+    fn the_registry_grows_with_what_a_collection_gives_back() {
+        use crate::{meta::asked, tasks};
+        let path = "cycles::tests::the_registry_grows_with_what_a_collection_gives_back";
+        if !crate::alone_in_process(path, |status, out, err| assert!(status.success(), "{out}\n{err}")) {
+            return;
+        }
+        unsafe extern "C" fn gives_back(value: *mut u8) {
+            asked::gives_again();
+            unsafe { crate::sync::tondo_rt_sync_release((*(value as *const Cell)).to[0]) };
+        }
+        let gives =
+            unsafe { std::mem::transmute::<unsafe extern "C" fn(*mut u8), crate::compiled::Release>(gives_back) };
+        start_collector();
+        // Garbage, and cells alive until the map is full.
+        let own = |release| {
+            let cell = crate::sync::tondo_rt_sync_new(std::mem::size_of::<Cell>(), 8, Some(release), Some(visit_cell));
+            let to = [cell, std::ptr::null_mut(), std::ptr::null_mut()];
+            unsafe { (crate::sync::sync_value(cell as usize) as *mut Cell).write(Cell { to, which: 0 }) };
+            cell
+        };
+        own(gives);
+        let last = cells(&[&[]])[0];
+        forget(last.cast());
+        let mut alive = Vec::new();
+        let full = |all: MutexGuard<Registry>| all.cells.len() == all.cells.capacity();
+        while !full(registry()) {
+            alive.push(cells(&[&[]])[0]);
+        }
+        tasks::kept();
+        tasks::enter_tondo();
+        asked::with_none(|| remember(last.cast(), Kind::Sync));
+        tasks::leave_tondo();
+        assert!(registry().cells.contains_key(&(last as usize)));
+        assert_eq!(registry().cells.len(), alive.len() + 1, "the garbage is still there");
     }
 
     /// The program's time ends as the task of `main` collects: its thread stands

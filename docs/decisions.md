@@ -1356,14 +1356,14 @@ found is released after the workers resume.
 Memory runs out only after a collection: when an allocation fails, or a
 `meta` program's budget would be passed, the allocating thread steps
 out of Tondo code where it is and waits for the collector's thread to
-finish a collection, up to ten seconds, or until it could not stop the
-program for a second (until 2026-12-28, one second in all), then tries
-again. The collection does not run on the allocating thread, which may
-hold a lock that freeing garbage needs; the collector's thread starts
-with the first registered cell, so it exists before memory is short,
-and may itself go past a budget while it frees. A program making 1.6 GB
-of cycles runs in a budget of 200 MB, or under `ulimit -v` of 1.5 GB,
-where it used to stop.
+finish a collection, up to ten seconds, or sixty with the tasks on one
+thread, or until it could not stop the program for a second (until
+2026-12-28, one second in all), then tries again. The collection does
+not run on the allocating thread, which may hold a lock that freeing
+garbage needs; the collector's thread starts with the first registered
+cell, so it exists before memory is short, and may itself go past a
+budget while it frees. A program making 1.6 GB of cycles runs in a
+budget of 200 MB, or under `ulimit -v` of 1.5 GB, where it used to stop.
 
 ## 2026-10-24 — `WeakRef[T]` in the prelude
 
@@ -24341,7 +24341,7 @@ for it. The checker of the scheduler does not count the time before, which is th
 system's.
 
 A thread that the program cannot do without, as the monitor's own, asks once more after
-a collection, for a second at most, as a task's stack does. The threads that start once
+a collection, as a task's stack does. The threads that start once
 wait for that with the lock that has them start once: a worker that comes for another
 of them meanwhile waits for it in Tondo code and holds the collection back, and the
 program ends as it did.
