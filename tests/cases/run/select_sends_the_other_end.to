@@ -15,6 +15,14 @@ fn leaves(inbox: Receiver[Sender[Int]], go: Receiver[Unit]) {
     _ = inbox
 }
 
+/// Only the task holds the receiver once this call returns.
+fn filled(go: Receiver[Unit]): (Sender[Sender[Int]], Join[Unit]) {
+    let (full, inbox) = channel[Sender[Int]](1, discardWhenAbandoned: true)
+    let (first, _) = channel[Int](1)
+    full.send(first)
+    (full, spawn leaves(inbox, go))
+}
+
 fn main() {
     let asks = abandoned[Sender[Int]]()
     let (reply, answers) = channel[Int](1)
@@ -25,11 +33,8 @@ fn main() {
     // expect-stdout: sent, closed true
     console.println("{said}, closed {answers.isClosed()}")
 
-    let (full, inbox) = channel[Sender[Int]](1, discardWhenAbandoned: true)
-    let (first, _) = channel[Int](1)
-    full.send(first)
     let (goes, go) = channel[Unit](1)
-    let job = spawn leaves(inbox, go)
+    let (full, job) = filled(go)
     let (other, others) = channel[Int](1)
     goes.send(())
     let waited = select {

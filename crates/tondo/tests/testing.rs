@@ -7436,11 +7436,15 @@ fn leaves(inbox: Receiver[Sender[Int]]) {
     _ = inbox
 }
 
-test ends {
+fn filled(): (Sender[Sender[Int]], Join[Unit]) {
     let (full, inbox) = channel[Sender[Int]](1, discardWhenAbandoned: true)
     let (first, _) = channel[Int](1)
     full.send(first)
-    let job = spawn leaves(inbox)
+    (full, spawn leaves(inbox))
+}
+
+test ends {
+    let (full, job) = filled()
     let (reply, answers) = channel[Int](1)
     let said =
         select {
