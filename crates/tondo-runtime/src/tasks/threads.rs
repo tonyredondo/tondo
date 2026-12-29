@@ -360,17 +360,24 @@ fn quiet_here() -> Option<libc::sigset_t> {
     QUIET.with(Cell::get)
 }
 
-/// Blocks `signals` alone on this thread, and gives those that it blocked.
-fn blocks_only(signals: &libc::sigset_t) -> libc::sigset_t {
+/// Blocks `signals` alone on this thread.
+fn blocks_only(signals: &libc::sigset_t) {
+    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, signals, std::ptr::null_mut()) };
+}
+
+/// Blocks `signals` beside those that this thread blocks, and gives these: one that the
+/// program blocks, as to take it with `sigwait`, would end it where a thread did not.
+fn blocks_too(signals: &libc::sigset_t) -> libc::sigset_t {
     unsafe {
         let mut before: libc::sigset_t = std::mem::zeroed();
-        libc::pthread_sigmask(libc::SIG_SETMASK, signals, &mut before);
+        libc::pthread_sigmask(libc::SIG_BLOCK, signals, &mut before);
         before
     }
 }
 
-/// What a quiet thread blocks: all but the signals of a fault, which are the thread's
-/// own, and the profiler's, which samples whichever thread runs.
+/// What a quiet thread blocks beside what the program does: all but the signals of a
+/// fault, which are the thread's own, and the profiler's, which samples whichever
+/// thread runs.
 fn all_but_its_own() -> libc::sigset_t {
     unsafe {
         let mut signals: libc::sigset_t = std::mem::zeroed();
@@ -586,7 +593,7 @@ fn start_boxed(stack: Option<usize>, body: Box<dyn FnOnce() + Send>, quiet: bool
         start.number.store(thread_id(), Ordering::SeqCst);
         match start.blocked {
             Some(blocked) if start.quiet => QUIET.with(|quiet| quiet.set(Some(blocked))),
-            Some(blocked) => _ = blocks_only(&blocked),
+            Some(blocked) => blocks_only(&blocked),
             None => {}
         }
         let _running = Running(start.number);
@@ -599,7 +606,7 @@ fn start_boxed(stack: Option<usize>, body: Box<dyn FnOnce() + Send>, quiet: bool
     let by_a_quiet_one = quiet_here();
     // Blocked here while it starts: the new thread begins as this one is, and no signal
     // finds it before it could block them.
-    let before = (quiet && by_a_quiet_one.is_none()).then(|| blocks_only(&all_but_its_own()));
+    let before = (quiet && by_a_quiet_one.is_none()).then(|| blocks_too(&all_but_its_own()));
     let blocked = by_a_quiet_one.or(before);
     let start = Box::into_raw(Box::new(Start { body, number: number.clone(), blocked, quiet }));
     let mut thread: libc::pthread_t = unsafe { std::mem::zeroed() };

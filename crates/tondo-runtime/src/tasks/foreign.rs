@@ -1360,9 +1360,10 @@ mod tests {
         assert!(!REFUSED.load(Ordering::SeqCst));
     }
 
-    /// What blocks a signal on this thread, of those that the test asks about: one that
-    /// the program blocks, one that ends a program, a fault's and the profiler's.
-    fn blocks_here() -> [bool; 4] {
+    /// Which signals this thread blocks, of those that the test asks about: two that the
+    /// program blocks, the second one that a quiet thread leaves as it finds it, one that
+    /// ends a program, a fault's and the profiler's.
+    fn blocks_here() -> [bool; 5] {
         unsafe {
             let mut blocked: libc::sigset_t = std::mem::zeroed();
             libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut blocked);
@@ -1370,15 +1371,15 @@ mod tests {
         }
     }
 
-    const ASKED_ABOUT: [libc::c_int; 4] = [libc::SIGUSR2, libc::SIGTERM, libc::SIGSEGV, libc::SIGPROF];
-    const PROGRAMS: [bool; 4] = [true, false, false, false];
+    const ASKED_ABOUT: [libc::c_int; 5] = [libc::SIGUSR2, libc::SIGSYS, libc::SIGTERM, libc::SIGSEGV, libc::SIGPROF];
+    const PROGRAMS: [bool; 5] = [true, true, false, false, false];
     #[cfg(target_os = "linux")]
-    const QUIETS: [bool; 4] = [true, true, false, false];
-    static STANDS_IN: Mutex<Option<[bool; 4]>> = Mutex::new(None);
+    const QUIETS: [bool; 5] = [true, true, true, false, false];
+    static STANDS_IN: Mutex<Option<[bool; 5]>> = Mutex::new(None);
 
     /// How many threads of the process block `these`, as the system says.
     #[cfg(target_os = "linux")]
-    fn threads_that_block(these: [bool; 4]) -> usize {
+    fn threads_that_block(these: [bool; 5]) -> usize {
         let blocks = |thread: std::io::Result<std::fs::DirEntry>| {
             // One that ends meanwhile has no such file.
             let status = std::fs::read_to_string(thread.ok()?.path().join("status")).ok()?;
@@ -1428,6 +1429,7 @@ mod tests {
             let mut blocked: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut blocked);
             libc::sigaddset(&mut blocked, libc::SIGUSR2);
+            libc::sigaddset(&mut blocked, libc::SIGSYS);
             libc::pthread_sigmask(libc::SIG_SETMASK, &blocked, std::ptr::null_mut());
         }
         assert_eq!(run_main(has_every_quiet_thread), 0);
