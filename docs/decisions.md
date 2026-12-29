@@ -24699,3 +24699,17 @@ collection, or where it has a list with room or memory for more, and gives back 
 Two things still ask the heap. The streams that the garbage held are put in a list to be
 closed on other threads, as a close may wait. And a run in a given order sorts the cells
 by age; without room for that it takes them as they come.
+
+## The count of a channel that discards goes down under its lock
+
+A reference to a channel made with `discardWhenAbandoned` that goes, as its last `Receiver`
+does, lets go of the senders that wait for room. The release gave its count up first, then
+asked whether the channel discards and took its lock. The other end could give up the last
+one in between, and free the channel under it: a use after free from safe code, in every
+call of gRPC's server.
+
+The count of such a channel goes down with the channel locked, for the last reference too.
+Whoever gave up one before has let go of the lock by then, after which it touches nothing of
+the channel. A channel that does not discard gives its count up as before, with no lock, as
+its release reads nothing after. What other objects do once their count goes down was read:
+none that is not the last touches the object again.

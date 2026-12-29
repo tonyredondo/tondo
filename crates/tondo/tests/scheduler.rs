@@ -3595,3 +3595,43 @@ fn a_program_ends_with_its_first_thread_back_from_the_host() {
         assert_eq!(String::from_utf8_lossy(&run.stdout), "main ends\n", "order {seed}");
     }
 }
+
+/// The two ends of a channel that discards go at once, on two threads: the one that is
+/// not the last touches nothing of the channel once the other may free it. Under the
+/// heap's check, where the first touch of what was freed ends the program.
+#[test]
+fn both_ends_of_a_channel_that_discards_go_at_once() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler_discarding_ends");
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = r#"import std.console
+
+fn gives(done: Sender[Int]) {
+    done.send(1)
+}
+
+fn main() {
+    for turn in 0..100000 {
+        let (done, outcome) = channel[Int](capacity: 1, discardWhenAbandoned: true)
+        spawn detached gives(done)
+        if turn % 2 == 0 {
+            _ = outcome.receive()
+        }
+    }
+    console.println("done")
+}
+"#;
+    std::fs::write(dir.join("ends.to"), program).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "ends.to", "--output", "ends"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut program = common::command(dir.join("ends"));
+    program.env("TONDO_HEAP_CHECK", "1").env("TONDO_DUMP", "off");
+    let program = program.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let run = common::ended(program, "the program whose channels both ends let go of");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "done\n", "{:?} {stderr}", run.status);
+    assert!(run.status.success() && stderr.is_empty(), "{:?} {stderr}", run.status);
+}

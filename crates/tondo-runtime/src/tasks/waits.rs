@@ -469,6 +469,8 @@ pub(crate) fn lock_unseen(flag: &AtomicBool) {
     }
 }
 
+/// Touches nothing after its store: who takes the lock next may free what holds
+/// it (`channels::last_of_discarding`).
 pub(crate) fn unlock(flag: &AtomicBool) {
     flag.store(false, Ordering::Release);
 }

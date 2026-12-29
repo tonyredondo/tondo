@@ -791,6 +791,35 @@ pub(super) fn receiver_goes(channel: *mut ChannelObject) {
     if left == 1 || c.senders != 0 && left <= c.senders + 1 { touch(c.receivers()) } else { reads_here(c.receivers()) }
 }
 
+/// Gives up a reference to a channel that discards: whether it was the last.
+/// Where it was the last `Receiver`, the senders waiting for room drop their
+/// values, and so do later ones. The count goes down with the channel locked,
+/// for the last reference too: whoever gave up one before has let go of the
+/// lock by then, after which it touches nothing of the channel (`unlock`), and
+/// the last may free it.
+unsafe fn last_of_discarding(channel: *mut ChannelObject) -> bool {
+    unsafe {
+        let c = &mut *channel;
+        match c.rc.load(Ordering::Relaxed) {
+            // Nobody is left to come before or after, for the orders of a test.
+            1 => lock_unseen(&c.lock),
+            _ => lock_alone(&c.lock),
+        }
+        let last = c.rc.fetch_sub(1, Ordering::Release) == 1;
+        let mut woken = Vec::new();
+        if !last && discarding(c) {
+            while let Some((waiter, claim)) = claim_first(&mut c.sending) {
+                (*waiter).state = DISCARDED;
+                woken.push(claim);
+            }
+        }
+        unlock(&c.lock);
+        // Of the waits of the tasks it wakes, and nothing of the channel.
+        deliver_all(woken);
+        last
+    }
+}
+
 /// Releases a `Receiver`, or a sender's hold on its channel; the last one
 /// frees the channel and the values still buffered.
 #[unsafe(no_mangle)]
@@ -799,22 +828,12 @@ pub unsafe extern "C" fn tondo_rt_receiver_release(channel: *mut ChannelObject) 
         return;
     }
     unsafe {
-        if (*channel).rc.fetch_sub(1, Ordering::Release) != 1 {
-            // The last `Receiver` of a channel that discards: the senders
-            // waiting for room drop their values, and so do later ones.
-            let c = &mut *channel;
-            if c.discard {
-                lock_alone(&c.lock);
-                let mut woken = Vec::new();
-                if discarding(c) {
-                    while let Some((waiter, claim)) = claim_first(&mut c.sending) {
-                        (*waiter).state = DISCARDED;
-                        woken.push(claim);
-                    }
-                }
-                unlock(&c.lock);
-                deliver_all(woken);
-            }
+        // Read while this reference holds the channel, which may be gone after it.
+        let last = match (*channel).discard {
+            true => last_of_discarding(channel),
+            false => (*channel).rc.fetch_sub(1, Ordering::Release) == 1,
+        };
+        if !last {
             return;
         }
         std::sync::atomic::fence(Ordering::Acquire);
@@ -1187,7 +1206,40 @@ pub(super) unsafe fn try_case(case: &mut Case, gave: &mut Gave) -> Option<Option
 
 #[cfg(test)]
 mod tests {
-    use super::{Few, Queue, Ring, Waiter};
+    use super::{Few, Queue, Ring, Waiter, lock_unseen, unlock};
+    use std::sync::atomic::Ordering;
+
+    /// A reference to a channel that discards goes with the channel locked, the last
+    /// one too, which frees it: a release that has the lock, as this test does here,
+    /// is in the channel still, and none meets one that was freed.
+    #[test]
+    fn the_last_reference_waits_for_the_release_before_it() {
+        let new = || unsafe { super::tondo_rt_channel_new(1, 1, 8, 8, None, None, std::ptr::null(), 1) };
+        // Whether the release of a reference to `channel` ends while its lock is held.
+        let ends_beside_another = |channel: usize| {
+            let lock = unsafe { &raw const (*(channel as *mut super::ChannelObject)).lock };
+            lock_unseen(unsafe { &*lock });
+            let (says, ended) = std::sync::mpsc::channel();
+            let release = std::thread::spawn(move || {
+                unsafe { super::tondo_rt_receiver_release(channel as *mut super::ChannelObject) };
+                says.send(()).unwrap();
+            });
+            // Time is what is under test: that nothing happens meanwhile.
+            let early = ended.recv_timeout(std::time::Duration::from_millis(300)).is_ok();
+            let count =
+                (!early).then(|| unsafe { (*(channel as *mut super::ChannelObject)).rc.load(Ordering::SeqCst) });
+            // One that ended may have freed the channel, with its lock.
+            if !early {
+                unlock(unsafe { &*lock });
+            }
+            release.join().unwrap();
+            (early, count)
+        };
+        let channel = new() as usize;
+        unsafe { super::tondo_rt_sender_new(channel as *mut super::ChannelObject) };
+        assert_eq!(ends_beside_another(channel), (false, Some(2)), "one that is not the last");
+        assert_eq!(ends_beside_another(channel), (false, Some(1)), "the last");
+    }
 
     /// A ring in room of another's keeps its values in order as they go around it,
     /// and moves them to room of its own when it grows past it, as its first is in the
