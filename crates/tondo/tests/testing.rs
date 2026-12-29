@@ -6033,7 +6033,10 @@ fn maps_count_alike_in_regions() {
 fn closures_held_count_alike_in_regions() {
     counted_alike(
         "closures_held",
-        "    var amounts: Array[Int] = []\n    for i in 0..100 {\n        amounts.push(i)\n    }\n",
+        // The first lock holding a closure starts the cycle collector. On
+        // macOS either thread can allocate its mutex and condition variable.
+        // Count a fresh lock once the collector has its own.
+        "    assert(locked(3) == 6)\n    var amounts: Array[Int] = []\n    for i in 0..100 {\n        amounts.push(i)\n    }\n",
         &[
             ("chained", "chained(amounts)"),
             ("turns", "turns(amounts)"),
