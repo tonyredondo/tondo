@@ -923,11 +923,22 @@ pub(crate) fn any_short() -> bool {
     SHORT.load(Ordering::SeqCst) != 0
 }
 
-/// How long such a thread waits for its collection. A replay waits longer: its run
-/// collected (`replay::short_here`).
+/// How long such a thread waits at most for a collection that nothing holds back: one
+/// that frees much takes long, and on a busy machine it may begin late. No longer, as
+/// the collection may need a lock that this thread holds, and then none ends. With
+/// the tasks on one thread, whose collections are the run's, it waits longer, as a
+/// replay does for the one that its run had (`replay::short_here`).
 fn most_for_memory() -> Duration {
-    Duration::from_secs(if super::replay::replaying() { 60 } else { 1 })
+    Duration::from_secs(if super::tasks::deterministic() { 60 } else { 10 })
 }
+
+/// How many times the collector could not stop the world, and after how many more a
+/// thread that waits for memory gives up: a second's worth, each 2 ms of a stop and 10
+/// until the next. A task that runs long without a safe point holds it back, or the end
+/// of the program. The time alone would not say so, as the collector's thread may be
+/// what had none.
+static REFUSED: AtomicUsize = AtomicUsize::new(0);
+const MOST_REFUSED: usize = 80;
 
 /// Whether this thread collects, which may then go past a memory budget
 /// to free memory.
@@ -959,8 +970,8 @@ impl Drop for Busy {
 /// collection finished. The collector's thread collects while this one
 /// waits, which stands meanwhile for the collector alone: no lock that this
 /// thread holds stops the collection, nor a dump beside it
-/// (`tasks::short_of_memory`). Not for long, since a task that runs long without
-/// a safe point holds it back.
+/// (`tasks::short_of_memory`). It gives up where the collector cannot stop the world
+/// (`REFUSED`), or after a while (`most_for_memory`).
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub(crate) fn collect_for_memory() -> bool {
     // One worker collects at its safe points, maybe with no thread of the
@@ -977,7 +988,9 @@ pub(crate) fn collect_for_memory() -> bool {
     }
     // Before a stop may find it so, and until it is back.
     SHORT.fetch_add(1, Ordering::SeqCst);
-    let collected = super::tasks::short_of_memory(|| one_ends(most_for_memory(), wake_collector, || true));
+    let refused = REFUSED.load(Ordering::SeqCst);
+    let waits = || super::replay::replaying() || REFUSED.load(Ordering::SeqCst) - refused < MOST_REFUSED;
+    let collected = super::tasks::short_of_memory(|| one_ends(most_for_memory(), wake_collector, waits));
     let _done = DONE.lock().unwrap_or_else(|e| e.into_inner());
     SHORT.fetch_sub(1, Ordering::SeqCst);
     // For whoever gives way to it (`gives_way`).
@@ -1067,6 +1080,11 @@ fn collector() {
         drop(wanted);
         // Workers busy for long hold the collection back; try again soon.
         while collect().is_none() {
+            REFUSED.fetch_add(1, Ordering::SeqCst);
+            if any_short() {
+                let _done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+                CAUGHT_UP.notify_all();
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -1453,6 +1471,60 @@ mod tests {
         done.recv().unwrap();
         collects.join().unwrap();
         assert_eq!((lets_go, stands), (true, true));
+    }
+
+    /// A thread short of memory waits for a collection that is late with no task in its
+    /// way, as on a machine that does not run the collector: it gave up after a second,
+    /// and the program ended with its garbage there. Where a task holds the collection
+    /// back it gives up all the same.
+    #[test]
+    fn a_late_collection_is_waited_for_and_one_held_back_is_not() {
+        use crate::tasks;
+        let path = "cycles::tests::a_late_collection_is_waited_for_and_one_held_back_is_not";
+        if !crate::alone_in_process(path, |status, out, err| assert!(status.success(), "{out}\n{err}")) {
+            return;
+        }
+        // With no cell there is nothing to stop the world for.
+        let cell = cells(&[&[]])[0];
+        start_collector();
+        let short = || {
+            std::thread::spawn(|| {
+                tasks::kept();
+                tasks::enter_tondo();
+                let collected = collect_for_memory();
+                tasks::leave_tondo();
+                collected
+            })
+        };
+        let late = COLLECTING.lock().unwrap();
+        let waits = short();
+        while !any_short() {
+            std::thread::yield_now();
+        }
+        // Time is what is under test: past the second that it waited.
+        std::thread::sleep(Duration::from_millis(1500));
+        drop(late);
+        assert!(waits.join().unwrap(), "it did not wait for the collection");
+        let (over, runs) = (std::sync::Arc::new(AtomicBool::new(false)), std::sync::mpsc::channel());
+        let (until, says) = (over.clone(), runs.0);
+        let busy = std::thread::spawn(move || {
+            tasks::kept();
+            tasks::enter_tondo();
+            says.send(()).unwrap();
+            while !until.load(Ordering::SeqCst) {
+                std::hint::spin_loop();
+            }
+            tasks::leave_tondo();
+        });
+        runs.1.recv().unwrap();
+        let (before, since) = (REFUSED.load(Ordering::SeqCst), std::time::Instant::now());
+        assert!(!short().join().unwrap(), "a collection ended with a task in Tondo code");
+        // On a machine that hardly runs the collector the bound comes first.
+        let held_back = REFUSED.load(Ordering::SeqCst) - before >= MOST_REFUSED;
+        assert!(held_back || since.elapsed() >= most_for_memory(), "it gave up for nothing");
+        over.store(true, Ordering::SeqCst);
+        busy.join().unwrap();
+        unsafe { crate::sync::tondo_rt_sync_release(cell) };
     }
 
     /// An allocation refused under a lock that a dump takes, as one of the program's

@@ -1354,14 +1354,16 @@ spawning and network round trips measured the same as before. Garbage
 found is released after the workers resume.
 
 Memory runs out only after a collection: when an allocation fails, or a
-`meta` program's budget would be passed, the allocating thread steps out
-of Tondo code where it is and waits, up to a second, for the collector's
-thread to finish a collection, then tries again. The collection does not
-run on the allocating thread, which may hold a lock that freeing garbage
-needs; the collector's thread starts with the first registered cell, so
-it exists before memory is short, and may itself go past a budget while
-it frees. A program making 1.6 GB of cycles runs in a budget of 200 MB,
-or under `ulimit -v` of 1.5 GB, where it used to stop.
+`meta` program's budget would be passed, the allocating thread steps
+out of Tondo code where it is and waits for the collector's thread to
+finish a collection, up to ten seconds, or until it could not stop the
+program for a second (until 2026-12-28, one second in all), then tries
+again. The collection does not run on the allocating thread, which may
+hold a lock that freeing garbage needs; the collector's thread starts
+with the first registered cell, so it exists before memory is short,
+and may itself go past a budget while it frees. A program making 1.6 GB
+of cycles runs in a budget of 200 MB, or under `ulimit -v` of 1.5 GB,
+where it used to stop.
 
 ## 2026-10-24 — `WeakRef[T]` in the prelude
 
