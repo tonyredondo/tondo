@@ -27,6 +27,7 @@ Statement::Moved              cases/run/regions/copied_inside.to
 Statement::LendAt             cases/run/regions/tasks.to cases/run/regions/closures.to cases/run/regions/defers.to cases/run/regions/texts.to cases/run/regions/runtime_texts.to
 Statement::OsrLoad            - live builds only, which have no regions
 Statement::Failing            - debug builds only, which have no regions
+Statement::Ended              - debug builds only, which have no regions
 
 Rvalue::Use                   cases/run/regions/stores.to cases/run/regions/texts.to cases/run/regions/runtime_texts.to cases/run/regions/runtime_texts_io.to cases/run/regions/runtime_texts_formats.to cases/run/regions/errors.to
 Rvalue::Unary                 - gives a number or a Bool
