@@ -185,14 +185,15 @@ pub(super) fn library_stopped() {
 
 /// Waits at a `pace` until `by`, asked again each time, as a `within` may end
 /// before its deadline, or until it is `done`. The time that no task could run
-/// in counts in `held`, which the wait has besides (`stands_still`).
+/// in counts in `held`, which the wait has besides (`stands_still`), and so does
+/// that in which a test held one.
 fn wait_until(held: &mut Duration, pace: Duration, by: impl Fn() -> Instant, done: impl Fn() -> bool) {
     let mut now = Instant::now();
     while !done() && now < by() + *held {
         let looked = now;
-        std::thread::sleep(pace);
+        let none_held = super::stalls::none_held(|| std::thread::sleep(pace));
         now = Instant::now();
-        *held += stands_still(looked, now);
+        *held += if none_held { stands_still(looked, now) } else { now - looked };
     }
 }
 

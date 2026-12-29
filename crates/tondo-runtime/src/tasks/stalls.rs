@@ -362,7 +362,7 @@ static SEED: AtomicU64 = AtomicU64::new(0);
 /// every thread made over that point.
 static HOLD: std::sync::OnceLock<(Point, u64)> = std::sync::OnceLock::new();
 static HOLD_PASSES: AtomicU64 = AtomicU64::new(0);
-/// How many times a hold has begun or ended: odd while one stands.
+/// How many times a hold has begun or ended, but at `Cleaned`: odd while one stands.
 static HOLDS: AtomicU64 = AtomicU64::new(0);
 /// How long a hold waits at most for its file to go: only the bound of a
 /// test that hangs.
@@ -516,11 +516,14 @@ fn stop(point: Point) {
 /// (`TONDO_RT_SCHEDULE`) a task does not step aside, and no other runs
 /// meanwhile: no test holds a window under one.
 /// It holds from before the file is there, as a busy disk may take long to make it.
+/// The time of an end goes on where `Cleaned` is held, as its test is of that.
 #[cold]
 fn hold(point: Point) {
-    HOLDS.fetch_add(1, Ordering::SeqCst);
+    let holds = |by| _ = HOLDS.fetch_add(by, Ordering::SeqCst);
+    let stops_time = !matches!(point, Point::Cleaned) as u64;
+    holds(stops_time);
     stands(point);
-    HOLDS.fetch_add(1, Ordering::SeqCst);
+    holds(stops_time);
 }
 
 fn stands(point: Point) {
@@ -544,7 +547,7 @@ fn stands(point: Point) {
     }
 }
 
-/// Whether no test held a point at any time of `meanwhile`.
+/// Whether no test held a point at any time of `meanwhile`, but `Cleaned`.
 pub(crate) fn none_held(meanwhile: impl FnOnce()) -> bool {
     let before = HOLDS.load(Ordering::SeqCst);
     meanwhile();

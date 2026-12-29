@@ -970,6 +970,9 @@ fn main_leaves_no_task_it_put_in_the_queue() {
             if note.exists() { Some(true) } else { child.try_wait().unwrap().map(|_| false) }
         });
         if held {
+            // Time is what is under test: longer than the five seconds that the cleanups
+            // have, which leave out what a test holds.
+            std::thread::sleep(std::time::Duration::from_secs(6));
             let pid = child.id().to_string();
             let said = common::until("the other worker's sleep, the program ended", || {
                 // Ended with nothing said, it would be asked until the time is up.
