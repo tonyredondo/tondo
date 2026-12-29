@@ -2279,7 +2279,7 @@ pub unsafe extern "C" fn tondo_rt_http_respond_stream(
 ) {
     use futures_util::StreamExt;
     unsafe { super::tasks::tondo_rt_handle_retain(input as *mut u8) };
-    let frames = stream_of(Source(input)).map(|chunk| chunk.map(Frame::data));
+    let frames = stream_of(Source::new(input)).map(|chunk| chunk.map(Frame::data));
     request(object).send(response(
         status,
         texts(headers),
@@ -2333,7 +2333,7 @@ pub unsafe extern "C" fn tondo_rt_http_respond_trailed(
         return unsafe { tondo_rt_http_respond_stream(object, status, headers, input) };
     };
     unsafe { super::tasks::tondo_rt_handle_retain(input as *mut u8) };
-    let frames = stream_of(Source(input)).map(|chunk| chunk.map(Frame::data));
+    let frames = stream_of(Source::new(input)).map(|chunk| chunk.map(Frame::data));
     let last = futures_util::stream::once(async move {
         let mut map = hyper::HeaderMap::new();
         for (name, value) in lock(&trailers.0).iter() {

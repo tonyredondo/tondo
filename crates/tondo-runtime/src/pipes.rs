@@ -12,10 +12,13 @@ use tokio::sync::Notify;
 
 /// What both ends of a pipe share: the bytes written and not read yet, and
 /// whether each end is gone.
-struct Pipe {
+pub(crate) struct Pipe {
     flow: Mutex<Flow>,
     changed: Notify,
     capacity: usize,
+    /// The pipes that this one stands for, where a stream is over several (`Pipes`),
+    /// and is none itself; else empty.
+    several: Box<[Arc<Pipe>]>,
 }
 
 #[derive(Default)]
@@ -23,9 +26,18 @@ struct Flow {
     bytes: VecDeque<u8>,
     writer_gone: bool,
     reader_gone: bool,
+    /// How many outside of the program's tasks have an end of it (`Given`).
+    given: usize,
+    /// How many tasks wait for it, which somebody outside may end while it is given,
+    /// and otherwise another task alone, as at a channel.
+    tasks: usize,
 }
 
 impl Pipe {
+    fn new(capacity: usize, several: Box<[Arc<Pipe>]>) -> Pipe {
+        Pipe { flow: Mutex::default(), changed: Notify::new(), capacity, several }
+    }
+
     fn flow(&self) -> MutexGuard<'_, Flow> {
         self.flow.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -35,20 +47,126 @@ impl Pipe {
         self.changed.notify_waiters();
     }
 
-    /// What a task that would block waits for: `ready` to hold.
-    fn until(self: &Arc<Self>, ready: fn(&Flow, usize) -> bool) -> Ready {
-        let pipe = self.clone();
-        Ready::Other(Box::pin(async move {
-            loop {
-                let notified = pipe.changed.notified();
-                let mut notified = std::pin::pin!(notified);
-                notified.as_mut().enable();
-                if ready(&pipe.flow(), pipe.capacity) {
+    /// Waits until `ready` holds.
+    async fn until(self: Arc<Self>, ready: Holds, of_a_task: bool) {
+        let mut waits = None;
+        loop {
+            let notified = self.changed.notified();
+            let mut notified = std::pin::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut flow = self.flow();
+                if ready(&flow, self.capacity) {
+                    waits.into_iter().for_each(|waits: Waits| waits.ends(&mut flow));
                     return;
                 }
-                notified.await;
+                if of_a_task && waits.is_none() {
+                    waits = Some(Waits::begins(&self, &mut flow));
+                }
             }
-        }))
+            notified.await;
+        }
+    }
+
+    fn is_given(&self) {
+        self.flow().given += 1;
+    }
+
+    fn is_given_back(&self) {
+        self.flow().given -= 1;
+    }
+}
+
+/// What a wait of a pipe waits for.
+type Holds = fn(&Flow, usize) -> bool;
+
+/// A task's wait for a pipe, counted in it.
+struct Waits<'a>(&'a Pipe);
+
+impl<'a> Waits<'a> {
+    fn begins(pipe: &'a Pipe, flow: &mut Flow) -> Waits<'a> {
+        flow.tasks += 1;
+        Waits(pipe)
+    }
+
+    /// Its task goes on.
+    fn left(flow: &mut Flow) {
+        flow.tasks -= 1;
+    }
+
+    /// The same, with the pipe's lock held.
+    fn ends(self, flow: &mut Flow) {
+        Waits::left(flow);
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        Waits::left(&mut self.0.flow());
+    }
+}
+
+/// What an end of a pipe that would block waits for.
+pub(crate) struct Until {
+    pipe: Arc<Pipe>,
+    ready: Holds,
+}
+
+impl Until {
+    /// The wait, of a task's operation or of somebody's outside, who was given
+    /// the end.
+    pub(crate) fn wait(self, of_a_task: bool) -> Ready {
+        Ready::Other(Box::pin(self.pipe.until(self.ready, of_a_task)))
+    }
+}
+
+/// The pipes a stream is over: its own, where it is an end of one, and those of
+/// the streams under it. One word, as every stream has it.
+#[derive(Clone, Default)]
+pub(crate) struct Pipes(Option<Arc<Pipe>>);
+
+const _: () = assert!(size_of::<Pipes>() == size_of::<usize>());
+
+impl Pipes {
+    fn all(&self) -> &[Arc<Pipe>] {
+        match &self.0 {
+            None => &[],
+            Some(pipe) if pipe.several.is_empty() => std::slice::from_ref(pipe),
+            Some(pipe) => &pipe.several,
+        }
+    }
+
+    /// Those of a stream over streams with `under`.
+    pub(crate) fn over<'a>(under: impl Iterator<Item = &'a Pipes>) -> Pipes {
+        let mut all: Vec<_> = under.flat_map(Pipes::all).cloned().collect();
+        Pipes(match all.len() {
+            0 | 1 => all.pop(),
+            _ => Some(Arc::new(Pipe::new(0, all.into()))),
+        })
+    }
+}
+
+/// A stream over pipes that something outside of the program's tasks has, as the
+/// body of a request or the input of a child, from when it is given and not from when
+/// it is first used, until it lets go of the stream, and then of this.
+pub(crate) struct Given(Pipes);
+
+impl Given {
+    pub(crate) fn new(pipes: &Pipes) -> Given {
+        pipes.all().iter().for_each(|pipe| pipe.is_given());
+        Given(pipes.clone())
+    }
+
+    /// Whether it is over none, and so counts nothing.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.all().is_empty()
+    }
+}
+
+impl Drop for Given {
+    fn drop(&mut self) {
+        self.0.all().iter().for_each(|pipe| pipe.is_given_back());
     }
 }
 
@@ -64,6 +182,12 @@ impl Drop for Pipe {
 struct End {
     pipe: Arc<Pipe>,
     waiting: bool,
+}
+
+impl End {
+    fn until(&self, ready: Holds) -> Ready {
+        Ready::Pipe(Some(Until { pipe: self.pipe.clone(), ready }))
+    }
 }
 
 /// The writing end: a write waits while `capacity` bytes are unread, and
@@ -96,7 +220,7 @@ impl Host for Sink {
 
     fn blocked(&mut self) -> Option<Ready> {
         std::mem::take(&mut self.0.waiting)
-            .then(|| self.0.pipe.until(|flow, capacity| flow.bytes.len() < capacity || flow.reader_gone))
+            .then(|| self.0.until(|flow, capacity| flow.bytes.len() < capacity || flow.reader_gone))
     }
 
     fn other_end_gone(&mut self) -> Option<super::io::Gone> {
@@ -156,14 +280,18 @@ impl Host for Source {
     }
 
     fn blocked(&mut self) -> Option<Ready> {
-        std::mem::take(&mut self.0.waiting)
-            .then(|| self.0.pipe.until(|flow, _| !flow.bytes.is_empty() || flow.writer_gone))
+        std::mem::take(&mut self.0.waiting).then(|| self.0.until(|flow, _| !flow.bytes.is_empty() || flow.writer_gone))
     }
 }
 
 impl Drop for Source {
     fn drop(&mut self) {
-        self.0.pipe.change(|flow| flow.reader_gone = true);
+        // What nobody read goes now: who keeps a stream that was closed keeps the pipe.
+        let mut unread = VecDeque::new();
+        self.0.pipe.change(|flow| {
+            flow.reader_gone = true;
+            std::mem::swap(&mut unread, &mut flow.bytes);
+        });
     }
 }
 
@@ -172,10 +300,13 @@ struct Ends(Mutex<(usize, usize)>);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_pipe(capacity: i64) -> *mut NativeObject {
-    let pipe = Arc::new(Pipe { flow: Mutex::default(), changed: Notify::new(), capacity: capacity.max(1) as usize });
+    let pipe = Arc::new(Pipe::new(capacity.max(1) as usize, Box::default()));
     let end = || End { pipe: pipe.clone(), waiting: false };
     let writer = stream(Box::new(Sink(end())), Mode::Ready, false);
     let reader = stream(Box::new(Source(end())), Mode::Ready, false);
+    for end in [writer, reader] {
+        super::io::is_over(end, Pipes(Some(pipe.clone())));
+    }
     native::new(Ends(Mutex::new((writer as usize, reader as usize))))
 }
 
@@ -243,4 +374,76 @@ impl Host for Tee {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_tee(first: *mut StreamObject, second: *mut StreamObject) -> *mut StreamObject {
     stream_over(Box::new(Tee(Inner(retain(first)), Inner(retain(second)))), &[first, second], Mode::Long)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::Future;
+
+    /// The ends of a new pipe that holds a byte, and the pipe.
+    fn made() -> (*mut StreamObject, *mut StreamObject, Arc<Pipe>) {
+        let ends = tondo_rt_pipe(1);
+        let (writer, reader) = (tondo_rt_pipe_writer(ends), tondo_rt_pipe_reader(ends));
+        unsafe { native::tondo_rt_native_release(ends) };
+        let pipe = unsafe { &(*reader).pipes }.all()[0].clone();
+        (writer, reader, pipe)
+    }
+
+    fn lets_go(streams: &[*mut StreamObject]) {
+        streams.iter().for_each(|&stream| unsafe { tondo_rt_stream_release(stream) });
+    }
+
+    /// A pipe knows who outside of the program's tasks has an end of it, also given or
+    /// let go of as a task waits, and also through what is over it, and which tasks wait.
+    #[test]
+    fn a_pipe_knows_who_outside_has_an_end_and_which_tasks_wait() {
+        let (writer, reader, pipe) = made();
+        let nobody = &mut std::task::Context::from_waker(std::task::Waker::noop());
+        let counts = || {
+            let flow = pipe.flow();
+            (flow.given, flow.tasks)
+        };
+        let waits = |of_a_task| {
+            let mut wait = Box::pin(pipe.clone().until(|flow, _| !flow.bytes.is_empty(), of_a_task));
+            assert!(wait.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+            wait
+        };
+        let mut first = waits(true);
+        assert_eq!(counts(), (0, 1));
+        // One of somebody outside, who was given an end, is no task's.
+        let outside = waits(false);
+        assert_eq!(counts(), (0, 1));
+        let body = super::super::http::Source::new(retain(writer));
+        assert_eq!(counts(), (1, 1));
+        let second = waits(true);
+        assert_eq!(counts(), (1, 2));
+        let unpacks = unsafe { super::super::compress::tondo_rt_unpack_reader(reader, 0) };
+        let packs = unsafe { super::super::compress::tondo_rt_pack_writer(writer, 0, 6) };
+        // Over the pipe twice, and it is given and given back as many times.
+        let both = unsafe { tondo_rt_tee(packs, writer) };
+        let given = [unpacks, packs, both].map(super::super::io::given);
+        assert_eq!(counts(), (5, 2));
+        drop((body, second, outside));
+        assert_eq!(counts(), (4, 1));
+        drop(given);
+        assert_eq!(counts(), (0, 1));
+        // A close that others make, as of what a poll let go, and none over no pipe.
+        let closing = super::super::io::Closing::begins(&[packs as usize]);
+        let discards = unsafe { super::super::io::tondo_rt_io_discard(std::ptr::null_mut()) };
+        assert!(super::super::io::Closing::begins(&[discards as usize]).is_none());
+        assert_eq!(counts(), (1, 1));
+        assert!(run(writer, |s| s.write(b"a")).is_ok());
+        assert!(first.as_mut().poll(nobody).is_ready());
+        assert_eq!(counts(), (1, 0));
+        drop((closing, first));
+        assert_eq!(counts(), (0, 0));
+        // The reader that closes leaves no bytes to those who still hold a stream over
+        // the pipe, nor does a writer after it.
+        assert_eq!(pipe.flow().bytes.len(), 1);
+        assert!(run(reader, |s| s.close()).is_ok());
+        assert!(run(writer, |s| s.write(b"b")).is_err());
+        assert_eq!(pipe.flow().bytes.capacity(), 0);
+        lets_go(&[both, unpacks, reader, packs, writer, discards]);
+    }
 }

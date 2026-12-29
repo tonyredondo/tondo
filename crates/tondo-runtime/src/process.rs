@@ -37,9 +37,9 @@ unsafe impl Send for Held {}
 unsafe impl Sync for Held {}
 
 impl Held {
-    /// The same stream, for a future of the runtime.
+    /// The same stream, for a future of the runtime or a thread.
     fn source(self) -> Arc<super::http::Source> {
-        Arc::new(super::http::Source(std::mem::ManuallyDrop::new(self).0))
+        Arc::new(super::http::Source::new(std::mem::ManuallyDrop::new(self).0))
     }
 }
 
@@ -507,10 +507,10 @@ fn collect(mut pipe: std::io::PipeReader, captured: Arc<Mutex<Captured>>, stage:
 
 /// Copies what a child writes into a stream of `std.io`.
 fn forward(mut pipe: std::io::PipeReader, target: Held) -> Worker {
+    let target = target.source();
     if let Some(runtime) = recorded() {
         let receiver = receiver(runtime, pipe);
         return Worker::Task(runtime.spawn(async move {
-            let target = target.source();
             if let Ok(mut receiver) = receiver {
                 let mut buffer = vec![0; 64 * 1024];
                 while let Ok(count) = receiver.read(&mut buffer).await
@@ -531,7 +531,6 @@ fn forward(mut pipe: std::io::PipeReader, target: Held) -> Worker {
         }));
     }
     Worker::Thread(super::tasks::spawn_thread(None, move || {
-        let target = target;
         let mut buffer = vec![0; 64 * 1024];
         while let Ok(count) = pipe.read(&mut buffer) {
             if count == 0 {
@@ -549,6 +548,11 @@ fn forward(mut pipe: std::io::PipeReader, target: Held) -> Worker {
 /// Feeds a child's input from bytes or a stream of `std.io`, until the child has
 /// it all or is gone: one may end before it reads it, and its status is its own.
 fn feed(mut pipe: std::io::PipeWriter, input: Input) -> Worker {
+    let (bytes, source) = match input {
+        Input::Bytes(bytes) => (bytes, None),
+        Input::Reader(source) => (Arc::default(), Some(source.source())),
+        _ => Default::default(),
+    };
     if let Some(runtime) = recorded() {
         let sender = {
             let _entered = runtime.enter();
@@ -556,33 +560,24 @@ fn feed(mut pipe: std::io::PipeWriter, input: Input) -> Worker {
         };
         return Worker::Task(runtime.spawn(async move {
             let Ok(mut sender) = sender else { return };
-            match input {
-                Input::Bytes(bytes) => drop(sender.write_all(&bytes).await),
-                Input::Reader(source) => {
-                    let source = source.source();
-                    while let Ok(Some(chunk)) = super::http::on_stream(source.clone(), |s| s.read(64 * 1024)).await {
-                        if sender.write_all(&chunk).await.is_err() {
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }));
-    }
-    Worker::Thread(super::tasks::spawn_thread(None, move || match input {
-        Input::Bytes(bytes) => {
-            let _ = quietly(pipe.as_raw_fd(), || pipe.write_all(&bytes));
-        }
-        Input::Reader(source) => {
-            let source = source;
-            while let Ok(Some(chunk)) = run(source.0, |s| s.read(64 * 1024)) {
-                if quietly(pipe.as_raw_fd(), || pipe.write_all(&chunk)).is_err() {
+            let Some(source) = source else { return drop(sender.write_all(&bytes).await) };
+            while let Ok(Some(chunk)) = super::http::on_stream(source.clone(), |s| s.read(64 * 1024)).await {
+                if sender.write_all(&chunk).await.is_err() {
                     break;
                 }
             }
+        }));
+    }
+    Worker::Thread(super::tasks::spawn_thread(None, move || {
+        let Some(source) = source else {
+            let _ = quietly(pipe.as_raw_fd(), || pipe.write_all(&bytes));
+            return;
+        };
+        while let Ok(Some(chunk)) = run(source.0, |s| s.read(64 * 1024)) {
+            if quietly(pipe.as_raw_fd(), || pipe.write_all(&chunk)).is_err() {
+                break;
+            }
         }
-        _ => {}
     }))
 }
 

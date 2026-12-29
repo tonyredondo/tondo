@@ -1197,7 +1197,7 @@ pub unsafe extern "C" fn tondo_rt_grpc_frames(
     most: i64,
 ) -> *mut NativeObject {
     unsafe { crate::tasks::tondo_rt_handle_retain(input as *mut u8) };
-    let source = Some(crate::http::Source(input));
+    let source = Some(crate::http::Source::new(input));
     let frames = Frames::new(source, BytesMut::new(), text(encoding), (text_body != 0).then(Vec::new), most);
     native::new(Mutex::new(frames))
 }
@@ -1347,7 +1347,10 @@ pub extern "C" fn tondo_rt_grpc_frame_error(
 pub extern "C" fn tondo_rt_grpc_follow(writer: *mut crate::io::StreamObject) {
     let Some(gone) = crate::io::other_end_gone(writer) else { return };
     let task = crate::tasks::current_id();
+    // It may end the task's wait for the pipe.
+    let given = crate::io::given(writer);
     crate::http::runtime().spawn(async move {
+        let _given = given;
         if gone.await {
             crate::tasks::cancel_by_id(task);
         }

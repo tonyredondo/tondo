@@ -24696,3 +24696,26 @@ collection, or where it has a list with room or memory for more, and gives back 
 Two things still ask the heap. The streams that the garbage held are put in a list to be
 closed on other threads, as a close may wait. And a run in a given order sorts the cells
 by age; without room for that it takes them as they come.
+
+## A pipe knows who outside of the program's tasks has an end of it
+
+What a task waits for at an `io.pipe` depends on who has its other end: another task, as at
+a channel, or something outside of the program's tasks, as a child that reads its input
+from the pipe. Nothing in the runtime could tell the two apart.
+
+A stream now says which pipes it is over, its own or those of the streams under it, as
+`gzip.reader` has, and a pipe counts who outside has an end, and which tasks wait for it.
+
+- **An end counts from when it is given**, and not from when it is first used: a request's
+  body counts from when `http.Body.stream` makes it. Whoever judges a wait by it errs only
+  to the side of the host.
+- **Those that are given one** are the body of a request, of a reply and of a form's part,
+  the input and the output of a child, the close of a stream that a poll or a collection
+  let go of, which others make, and what cancels a call of gRPC whose client went. A copy
+  to a file or to a connection is made by the task, whose waits there are the host's.
+- Whoever has an end wakes the tasks before it gives it back.
+
+Every stream is one word larger, and one that is kept once it closed keeps its pipe, whose
+bytes that nobody read go as its reader closes.
+
+It changes nothing that a program sees: a wait for a pipe counts as the host's, as before.

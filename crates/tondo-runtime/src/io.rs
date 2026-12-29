@@ -676,12 +676,13 @@ pub(crate) fn other_end_gone(stream: *mut StreamObject) -> Option<Gone> {
 }
 
 /// What a `Mode::Ready` host waits for: a socket of the workers' poller,
-/// which takes no allocation, or another future; or nothing at all, but that
-/// others have a turn before the operation goes on, which false says that
-/// they have not had.
+/// which takes no allocation, or another future; a pipe of the program's, until
+/// the first poll; or nothing at all, but that others have a turn before the
+/// operation goes on, which false says that they have not had.
 pub(crate) enum Ready {
     Socket(super::poll::Ready),
     Turn(bool),
+    Pipe(Option<super::pipes::Until>),
     Other(std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>),
 }
 
@@ -698,6 +699,11 @@ impl std::future::Future for Ready {
                 std::task::Poll::Pending
             }
             Ready::Other(future) => future.as_mut().poll(context),
+            ready @ Ready::Pipe(_) => {
+                let Ready::Pipe(until) = ready else { unreachable!() };
+                *ready = until.take().expect("a pipe to wait for").wait(false);
+                std::pin::Pin::new(ready).poll(context)
+            }
         }
     }
 }
@@ -1228,6 +1234,8 @@ pub struct StreamObject {
     /// or notes them; else empty. Said as it is made too: it does not change, and who
     /// asks may be the one thread that would end the wait of who holds the stream.
     over: Box<[usize]>,
+    /// The pipes it is over, said as it is made for the same reason.
+    pub(super) pipes: super::pipes::Pipes,
     /// Its place in `FILES`, changed with that lock held, or `NOT_LISTED` for
     /// good.
     place: AtomicUsize,
@@ -1788,10 +1796,21 @@ pub(crate) fn stream_over(host: Box<dyn Host>, others: &[*mut StreamObject], mod
     let file = others.iter().any(|&other| unsafe { (*other).file });
     let made = stream(host, mode, false);
     unsafe { (*made).file = file };
+    is_over(made, super::pipes::Pipes::over(others.iter().map(|&other| unsafe { &(*other).pipes })));
     if crate::race::on() {
         unsafe { (*made).over = things(made).into() };
     }
     made
+}
+
+/// Says which pipes a stream is over, as it is made.
+pub(crate) fn is_over(stream: *mut StreamObject, pipes: super::pipes::Pipes) {
+    unsafe { (*stream).pipes = pipes };
+}
+
+/// The stream is given to something outside of the program's tasks.
+pub(crate) fn given(stream: *mut StreamObject) -> super::pipes::Given {
+    super::pipes::Given::new(unsafe { &(*stream).pipes })
 }
 
 /// A new stream over `host`, with one reference, in `region` when it is
@@ -1830,6 +1849,7 @@ pub(crate) unsafe fn stream_in(
         mode,
         file: buffered,
         over: Box::default(),
+        pipes: Default::default(),
         place,
         descriptor,
         owed: AtomicUsize::new(0),
@@ -2057,6 +2077,12 @@ fn ready<R: Send + 'static>(
         // context to wait for.
         let context = deadline.is_some() || !matches!(blocked, Ready::Socket(_));
         super::tasks::stalls::here(super::tasks::stalls::Point::Tried);
+        // A pipe counts the tasks that wait for it alone. With a deadline the host's
+        // clock ends the wait too, and outside of a task nobody asks what it waits for.
+        let blocked = match blocked {
+            Ready::Pipe(Some(until)) if deadline.is_none() && !current().is_null() => until.wait(true),
+            blocked => blocked,
+        };
         let waited = wait_in(context, async move {
             match deadline {
                 Some(at) => tokio::time::timeout_at(at.into(), blocked).await.is_ok(),
@@ -2435,21 +2461,31 @@ pub(crate) fn close_later(let_go: Vec<usize>) {
 /// writer of gzip over a pipe that nobody reads never ends.
 static CLOSES: Mutex<(usize, Option<Arc<Wait>>)> = Mutex::new((0, None));
 
-/// One of those, over as it is dropped.
-pub(crate) struct Closing;
+/// One of those, over as it is dropped; and one over pipes, whose close writes to
+/// them or ends them, for the tasks that wait there.
+pub(crate) struct Closing {
+    file: bool,
+    _given: Vec<super::pipes::Given>,
+}
 
 impl Closing {
-    /// The close of `streams`, when one of them may write to a file.
+    /// The close of `streams`, when one of them may write to a file or is over a pipe.
     pub(crate) fn begins(streams: &[usize]) -> Option<Closing> {
-        streams.iter().any(|&stream| unsafe { (*(stream as *const StreamObject)).file }).then(|| {
-            CLOSES.lock().unwrap_or_else(|e| e.into_inner()).0 += 1;
-            Closing
+        let file = streams.iter().any(|&stream| unsafe { (*(stream as *const StreamObject)).file });
+        let given = streams.iter().map(|&stream| given(stream as *mut StreamObject));
+        let given: Vec<_> = given.filter(|given| !given.is_empty()).collect();
+        (file || !given.is_empty()).then(|| {
+            CLOSES.lock().unwrap_or_else(|e| e.into_inner()).0 += usize::from(file);
+            Closing { file, _given: given }
         })
     }
 }
 
 impl Drop for Closing {
     fn drop(&mut self) {
+        if !self.file {
+            return;
+        }
         let mut closes = CLOSES.lock().unwrap_or_else(|e| e.into_inner());
         closes.0 -= 1;
         let waits = if closes.0 == 0 { closes.1.take() } else { None };
@@ -2899,6 +2935,7 @@ pub unsafe extern "C" fn tondo_rt_io_reader(
                 mode: Mode::Inline,
                 file: false,
                 over: Box::default(),
+                pipes: Default::default(),
                 place: AtomicUsize::new(NOT_LISTED),
                 descriptor: AtomicI32::new(-1),
                 owed: AtomicUsize::new(0),
