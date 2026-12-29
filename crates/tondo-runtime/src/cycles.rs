@@ -166,7 +166,7 @@ pub(crate) fn assist() {
         super::tasks::attend(false);
     }
     if super::tasks::deterministic() {
-        collect_then(super::tasks::go_on_here);
+        collect_then(Some(super::tasks::go_on_here), &mut Visitor::new());
         return;
     }
     one_ends(Duration::from_millis(100), || (), || true);
@@ -240,18 +240,54 @@ impl std::hash::Hasher for AddressHasher {
 type Index = HashMap<usize, usize, std::hash::BuildHasherDefault<AddressHasher>>;
 
 /// What compiled code reports references to while a collection counts.
+///
+/// Its lists grow where there is memory, and where there is none the collection
+/// goes on with what they hold (`cut`): it frees less, and nothing in use. An
+/// object is garbage when every reference to it is an edge from garbage. One that
+/// found no room is no node, and an edge that found none is neither counted nor
+/// followed: what either refers to has a reference that nobody accounts for, and is
+/// held. What is held keeps alive all it reaches by the edges there are, so the room
+/// to walk them (`pending`) is had with each node, and that walk is never cut.
 pub struct Visitor {
     nodes: Vec<Node>,
     index: Index,
     /// The objects each node refers to, by node.
     edges: Vec<usize>,
+    /// The live nodes whose edges are still to follow: each goes in once.
+    pending: Vec<usize>,
     /// The node being visited.
     current: usize,
+    /// Some object or reference found no room.
+    cut: bool,
 }
+
+/// How many objects and references a collection has room for, where a test says.
+#[cfg(test)]
+static MOST: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 const IMMORTAL: usize = usize::MAX;
 
 impl Visitor {
+    fn new() -> Visitor {
+        let (nodes, index, edges) = (Vec::new(), Index::default(), Vec::new());
+        Visitor { nodes, index, edges, pending: Vec::new(), current: 0, cut: false }
+    }
+
+    /// Whether there is room for so many nodes more.
+    fn room(&mut self, more: usize) -> bool {
+        let nodes = self.nodes.len() + more;
+        self.nodes.try_reserve(more).is_ok()
+            && self.index.try_reserve(more).is_ok()
+            && self.pending.try_reserve(nodes).is_ok()
+    }
+
+    fn clear(&mut self) {
+        self.nodes.clear();
+        self.index.clear();
+        self.edges.clear();
+        self.cut = false;
+    }
+
     /// Runs `visit` on the value at `value`, which reports its references.
     pub(crate) unsafe fn visit(&mut self, visit: Option<Visit>, value: *mut u8) {
         if let Some(visit) = visit {
@@ -274,17 +310,84 @@ impl Visitor {
             return;
         }
         let node = match self.index.get(&(object as usize)) {
-            Some(&node) => node,
+            Some(&node) => Some(node),
             None => self.add(object as usize, kind, a, b, rc),
         };
+        let Some(node) = node else { return };
+        if self.edges.len() == self.edges.capacity() && (self.cut || self.edges.try_reserve(1).is_err()) || self.full()
+        {
+            self.cut = true;
+            return;
+        }
         self.edges.push(node);
     }
 
-    fn add(&mut self, address: usize, kind: Kind, a: usize, b: usize, rc: usize) -> usize {
+    /// The node of an object that has none yet; none where it finds no room, nor for
+    /// any after it, as each would ask again for what there is not.
+    fn add(&mut self, address: usize, kind: Kind, a: usize, b: usize, rc: usize) -> Option<usize> {
+        if self.cut || self.full() || !self.room(1) {
+            self.cut = true;
+            return None;
+        }
         let node = self.nodes.len();
         self.nodes.push(Node { address, kind, a, b, rc, internal: 0, edges: 0..0, held: false, live: false });
         self.index.insert(address, node);
-        node
+        Some(node)
+    }
+
+    /// Whether a test's room is full.
+    #[inline(always)]
+    fn full(&self) -> bool {
+        #[cfg(test)]
+        return self.nodes.len() + self.edges.len() >= MOST.load(Ordering::Relaxed);
+        #[cfg(not(test))]
+        false
+    }
+
+    /// Adds a cell, which is no node yet.
+    fn cell(&mut self, address: usize, cell: u64) {
+        let Some(kind) = Kind::from(cell as u8) else { return };
+        let rc = unsafe { (*(address as *const AtomicUsize)).load(Ordering::Acquire) };
+        self.add(address, kind, 0, 0, rc);
+    }
+
+    /// Visits every node from `next` on, each once, and those they reach: each has to
+    /// be, also with no room for more, as it may say that it is held. One whose count
+    /// is zero is being freed by another thread, which releases what it holds.
+    fn reach(&mut self, next: &mut usize) {
+        while *next < self.nodes.len() {
+            let start = self.edges.len();
+            let Node { address, kind, a, b, rc, .. } = self.nodes[*next];
+            if rc != 0 {
+                self.current = *next;
+                unsafe { children(self, address, kind, a, b) };
+            }
+            self.nodes[*next].edges = start..self.edges.len();
+            *next += 1;
+        }
+    }
+
+    /// Every cell and all they reach. With no room for all of it, once more, each cell
+    /// with what it reaches before the next: the cells alone could take the room there
+    /// is, and no cycle would be whole.
+    fn all(&mut self, cells: impl Iterator<Item = (usize, u64)> + Clone) {
+        let mut next = 0;
+        cells.clone().for_each(|(address, cell)| self.cell(address, cell));
+        self.reach(&mut next);
+        if self.cut {
+            self.clear();
+            next = 0;
+            for (address, cell) in cells {
+                if self.index.contains_key(&address) {
+                    continue;
+                }
+                self.cell(address, cell);
+                self.reach(&mut next);
+                if self.cut {
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -588,7 +691,7 @@ pub(crate) fn none_collecting(at: &str) {
 /// Frees the garbage cycles; returns how many objects they held, or `None`
 /// when the workers did not stop in time.
 pub(crate) fn collect() -> Option<usize> {
-    collect_then(|| {})
+    collect_then(None, &mut Visitor::new())
 }
 
 /// Lets go, by the rules of a collection, of what a reload took out of the
@@ -604,9 +707,9 @@ pub(crate) fn let_go_apart(release: impl FnOnce()) {
     do_apart(left_apart(), streams);
 }
 
-/// `collect`, with what this thread does once the world goes on and before
+/// `collect`, with what a thread of Tondo code does once the world goes on and before
 /// it lets the garbage go.
-fn collect_then(resumed: fn()) -> Option<usize> {
+fn collect_then(resumed: Option<fn()>, visitor: &mut Visitor) -> Option<usize> {
     let deterministic = super::tasks::deterministic();
     let (freed, streams, work, _one) = {
         let one = COLLECTING.lock().unwrap_or_else(|e| e.into_inner());
@@ -616,9 +719,21 @@ fn collect_then(resumed: fn()) -> Option<usize> {
         let one = Collects::here(one);
         // An allocation failing while it collects does not wait for itself.
         let busy = Busy::enter();
-        let found = count_and_free(resumed);
+        let mut found = count_and_free(resumed, visitor);
+        // With room for a part of it alone, again while that gives some back, before
+        // whoever waits for memory is told. Not in Tondo code, which it went back to.
+        while let Some((freed, streams, true)) = &mut found
+            && resumed.is_none()
+            && let Some((more, others, cut)) = count_and_free(None, visitor)
+        {
+            *freed += more;
+            streams.extend(others);
+            if !cut || more == 0 {
+                break;
+            }
+        }
         drop(busy);
-        let (freed, streams) = found?;
+        let (freed, streams, _) = found?;
         // To give work to the host's threads waits for nothing, and a
         // library's end knows it given once it has the lock (`rest`). With no
         // thread to be had it faults, and shows its dump under that lock.
@@ -629,15 +744,18 @@ fn collect_then(resumed: fn()) -> Option<usize> {
     if !work.is_empty() || !streams.is_empty() {
         do_apart(work, streams);
     }
+    // Whoever waits for memory may want what the lists have.
+    *visitor = Visitor::new();
     *DONE.lock().unwrap_or_else(|e| e.into_inner()) += 1;
     CAUGHT_UP.notify_all();
     Some(freed)
 }
 
-/// Frees the garbage: how many objects it was, and the streams it held,
-/// which are still to close.
-fn count_and_free(resumed: fn()) -> Option<(usize, Vec<usize>)> {
-    {
+/// Frees the garbage: how many objects it was, the streams it held, which are still
+/// to close, and whether there was no room to look at all of it.
+fn count_and_free(resumed: Option<fn()>, visitor: &mut Visitor) -> Option<(usize, Vec<usize>, bool)> {
+    let resumed = resumed.unwrap_or(|| {});
+    let cells = {
         let mut registry = registry();
         if registry.cells.is_empty() {
             // A collection as any other: the next comes a threshold of cells
@@ -648,8 +766,15 @@ fn count_and_free(resumed: fn()) -> Option<(usize, Vec<usize>)> {
             registry.threshold = SMALLEST_THRESHOLD;
             drop(registry);
             resumed();
-            return Some((0, Vec::new()));
+            return Some((0, Vec::new(), false));
         }
+        registry.cells.len()
+    };
+    // Room for the cells and some of what they refer to, asked for while the program
+    // still runs. With none to be had, the lists take what they find as they go.
+    visitor.clear();
+    if !visitor.room(cells) || visitor.edges.try_reserve(2 * cells).is_err() {
+        *visitor = Visitor::new();
     }
     // Stopped workers are never inside `forget`, which waits for the lock.
     if !super::tasks::stop_world_to_collect(STOP_TIMEOUT) {
@@ -657,49 +782,40 @@ fn count_and_free(resumed: fn()) -> Option<(usize, Vec<usize>)> {
     }
     let stopped = super::replay::clock();
     let mut registry = registry();
-    let mut visitor = Visitor { nodes: Vec::new(), index: Index::default(), edges: Vec::new(), current: 0 };
-    let mut add = |address: usize, cell: u64| {
-        let Some(kind) = Kind::from(cell as u8) else { return };
-        let rc = unsafe { (*(address as *const AtomicUsize)).load(Ordering::Acquire) };
-        visitor.add(address, kind, 0, 0, rc);
-    };
     // What is let go of follows the order of the nodes. Where one worker runs
     // the program in a given order, a recording or a replay, the program
     // makes its cells in the same order each time, and what it lets go of
     // has to follow it. In a free run the threads race to make them, so there
-    // is no order to keep, and none is paid for with the workers stopped.
-    if super::tasks::deterministic() {
-        let mut cells: Vec<(u64, usize)> = registry.cells.iter().map(|(&address, &cell)| (cell, address)).collect();
+    // is no order to keep, and none is paid for with the workers stopped. Nor is
+    // there one with no memory to put them in order.
+    let mut cells: Vec<(u64, usize)> = Vec::new();
+    if super::tasks::deterministic() && cells.try_reserve_exact(registry.cells.len()).is_ok() {
+        cells.extend(registry.cells.iter().map(|(&address, &cell)| (cell, address)));
         cells.sort_unstable();
-        cells.into_iter().for_each(|(cell, address)| add(address, cell));
+        visitor.all(cells.iter().map(|&(cell, address)| (address, cell)));
     } else {
-        registry.cells.iter().for_each(|(&address, &cell)| add(address, cell));
+        visitor.all(registry.cells.iter().map(|(&address, &cell)| (address, cell)));
     }
-    // Every node's references, each node once; one whose count is zero is
-    // being freed by another thread, which releases what it holds.
-    let mut next = 0;
-    while next < visitor.nodes.len() {
-        let start = visitor.edges.len();
-        let Node { address, kind, a, b, rc, .. } = visitor.nodes[next];
-        if rc != 0 {
-            visitor.current = next;
-            unsafe { children(&mut visitor, address, kind, a, b) };
-        }
-        visitor.nodes[next].edges = start..visitor.edges.len();
-        next += 1;
-    }
-    for &target in &visitor.edges {
-        visitor.nodes[target].internal += 1;
+    drop(cells);
+    let Visitor { nodes, edges, pending, cut, .. } = visitor;
+    let cut = *cut;
+    for &target in &*edges {
+        nodes[target].internal += 1;
     }
     // Held from outside: alive, with all it reaches.
     let held = |node: &Node| node.held || node.rc == 0 || node.rc > node.internal;
-    let mut pending: Vec<usize> = (0..visitor.nodes.len()).filter(|&n| held(&visitor.nodes[n])).collect();
-    while let Some(node) = pending.pop() {
-        if std::mem::replace(&mut visitor.nodes[node].live, true) {
-            continue;
+    for (n, node) in nodes.iter_mut().enumerate() {
+        node.live = held(node);
+        if node.live {
+            pending.push(n);
         }
-        let edges = visitor.nodes[node].edges.clone();
-        pending.extend(visitor.edges[edges].iter().filter(|&&n| !visitor.nodes[n].live));
+    }
+    while let Some(node) = pending.pop() {
+        for &target in &edges[nodes[node].edges.clone()] {
+            if !std::mem::replace(&mut nodes[target].live, true) {
+                pending.push(target);
+            }
+        }
     }
     let freed = visitor.nodes.iter().filter(|n| !n.live).count();
     // Weak references no longer give what is garbage.
@@ -727,7 +843,7 @@ fn count_and_free(resumed: fn()) -> Option<(usize, Vec<usize>)> {
     // and the cells unregister.
     let taken: Vec<Taken> = visitor.nodes.iter().filter(|n| !n.live).filter_map(|n| unsafe { clear(n) }).collect();
     let streams = super::io::letting_go(|| taken.into_iter().for_each(crate::indirect::run));
-    Some((freed, streams))
+    Some((freed, streams, cut))
 }
 
 /// Collects until no garbage cycle remains, for the leak check at exit;
@@ -744,7 +860,7 @@ pub(crate) fn collect_here(all: bool) {
     let frame = super::trace::frame_pointer();
     until_none(|| {
         super::tasks::pause_here(frame);
-        collect_then(super::tasks::go_on_here).map(|freed| if all { freed } else { 0 })
+        collect_then(Some(super::tasks::go_on_here), &mut Visitor::new()).map(|freed| if all { freed } else { 0 })
     });
     super::tasks::go_on_here();
 }
@@ -971,6 +1087,117 @@ mod tests {
         crate::tasks::spawn_thread(None, || {}).join();
         assert_eq!(crate::tasks::THREADS_REFUSALS.load(Ordering::SeqCst), 1);
         assert_eq!(*DONE.lock().unwrap(), before + 1);
+    }
+
+    /// A cell of the tests: the cells it refers to, and which it is.
+    #[repr(C)]
+    struct Cell {
+        to: [*mut crate::sync::SyncObject; 3],
+        which: usize,
+    }
+
+    /// Whether each cell's state was let go of, by which it is.
+    static GONE: [AtomicBool; 512] = [const { AtomicBool::new(false) }; 512];
+
+    unsafe extern "C" fn visit_cell(value: *mut u8, visitor: *mut Visitor) {
+        for to in unsafe { (*(value as *const Cell)).to } {
+            unsafe { (*visitor).edge(to as *const u8, Kind::Sync, 0, 0) };
+        }
+    }
+
+    unsafe extern "C" fn release_cell(value: *mut u8) {
+        let cell = unsafe { &*(value as *const Cell) };
+        assert!(!GONE[cell.which].swap(true, Ordering::SeqCst), "cell {} let go of twice", cell.which);
+        cell.to.iter().for_each(|&to| unsafe { crate::sync::tondo_rt_sync_release(to) });
+    }
+
+    /// Cells with these references, and the count that each came with, which is the
+    /// caller's.
+    fn cells(references: &[&[usize]]) -> Vec<*mut crate::sync::SyncObject> {
+        let release =
+            unsafe { std::mem::transmute::<unsafe extern "C" fn(*mut u8), crate::compiled::Release>(release_cell) };
+        let all: Vec<_> = (references.iter())
+            .map(|_| crate::sync::tondo_rt_sync_new(std::mem::size_of::<Cell>(), 8, Some(release), Some(visit_cell)))
+            .collect();
+        for (which, to) in references.iter().enumerate() {
+            GONE[which].store(false, Ordering::SeqCst);
+            let mut cell = Cell { to: [std::ptr::null_mut(); 3], which };
+            for (slot, &to) in cell.to.iter_mut().zip(*to) {
+                unsafe { (*(all[to] as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst) };
+                *slot = all[to];
+            }
+            unsafe { (crate::sync::sync_value(all[which] as usize) as *mut Cell).write(cell) };
+        }
+        all
+    }
+
+    fn gone(cells: std::ops::Range<usize>) -> usize {
+        cells.filter(|&cell| GONE[cell].load(Ordering::SeqCst)).count()
+    }
+
+    /// A collection with room for a part of the objects frees none in use, wherever
+    /// its lists end: here a cycle that a held cell reaches by the last of its
+    /// references, beside garbage. With room for all, it frees all the garbage.
+    #[test]
+    fn a_collection_cut_anywhere_frees_nothing_in_use() {
+        let path = "cycles::tests::a_collection_cut_anywhere_frees_nothing_in_use";
+        if !crate::alone_in_process(path, |status, out, err| assert!(status.success(), "{out}\n{err}")) {
+            return;
+        }
+        // 0 is held, and reaches 1, 2 and 3, and by them the cycles of 4 and 5 and of
+        // 6 and 7. The garbage is the ring from 8 to 12, which refers to 5 too, and
+        // the pair of 13 and 14.
+        let references: [&[usize]; 15] = [
+            &[1, 2, 3],
+            &[2],
+            &[3],
+            &[1, 6, 4],
+            &[5],
+            &[4],
+            &[7],
+            &[6],
+            &[9, 5],
+            &[10],
+            &[11],
+            &[12],
+            &[8],
+            &[14, 13],
+            &[13],
+        ];
+        let (alive, garbage) = (0..8, 8..15);
+        let whole = references.len() + references.iter().map(|to| to.len()).sum::<usize>();
+        let mut freed = Vec::new();
+        for most in 0..=whole {
+            let all = cells(&references);
+            all[1..].iter().for_each(|&cell| unsafe { crate::sync::tondo_rt_sync_release(cell) });
+            MOST.store(most, Ordering::SeqCst);
+            collect().expect("no thread to wait for");
+            assert_eq!(gone(alive.clone()), 0, "a cell in use went, with room for {most}");
+            freed.push(gone(garbage.clone()));
+            MOST.store(usize::MAX, Ordering::SeqCst);
+            collect().expect("no thread to wait for");
+            assert_eq!((gone(alive.clone()), gone(garbage.clone())), (0, garbage.len()), "after room for {most}");
+            unsafe { crate::sync::tondo_rt_sync_release(all[0]) };
+            collect().expect("no thread to wait for");
+            assert_eq!(gone(alive.clone()), alive.len(), "after room for {most}");
+        }
+        assert_eq!((freed[0], freed[whole]), (0, garbage.len()), "{freed:?}");
+        assert!(freed.iter().any(|&freed| freed > 0 && freed < garbage.len()), "none freed a part: {freed:?}");
+    }
+
+    /// Garbage that the lists have no room for goes in one collection all the same, a
+    /// part at a time, each with the memory that the one before gave back.
+    #[test]
+    fn a_collection_with_little_room_goes_on_while_it_frees() {
+        let path = "cycles::tests::a_collection_with_little_room_goes_on_while_it_frees";
+        if !crate::alone_in_process(path, |status, out, err| assert!(status.success(), "{out}\n{err}")) {
+            return;
+        }
+        let pairs: Vec<[usize; 1]> = (0..200).map(|n| [n ^ 1]).collect();
+        let all = cells(&pairs.iter().map(|to| &to[..]).collect::<Vec<_>>());
+        all.iter().for_each(|&cell| unsafe { crate::sync::tondo_rt_sync_release(cell) });
+        MOST.store(20, Ordering::SeqCst);
+        assert_eq!((collect(), gone(0..200)), (Some(200), 200));
     }
 
     /// The program's time ends as the task of `main` collects: its thread stands

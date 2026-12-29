@@ -782,9 +782,10 @@ fn holds(deadline: Instant, finds_short: bool) -> Option<Still> {
     let still = Still { held: true };
     // Before the threads are looked at, as one that goes on looks after it says so.
     FINDS_SHORT.store(finds_short, Ordering::SeqCst);
-    let threads = IN_TONDO.lock().unwrap_or_else(|e| e.into_inner()).clone();
     loop {
-        let runs = threads.iter().any(|runner| runner.inside());
+        // Looked at in place, as a collection for a shortage of memory has none for a copy.
+        // A thread that comes meanwhile sees the stop.
+        let runs = IN_TONDO.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|runner| runner.inside());
         if !finds_short && cycles::any_short() {
             return None;
         }
