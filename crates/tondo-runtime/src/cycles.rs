@@ -59,6 +59,12 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Whether it is a cell, whose state may refer back to it.
+    fn is_cell(self) -> bool {
+        use Kind::*;
+        matches!(self, Sync | Channel | Join | SharedMap | SharedQueue | SharedStack | SharedArray)
+    }
+
     fn from(code: u8) -> Option<Kind> {
         use Kind::*;
         [
@@ -424,11 +430,8 @@ unsafe fn children(visitor: &mut Visitor, address: usize, kind: Kind, a: usize, 
     }
 }
 
-/// What a garbage cell gave up, released once the workers run again.
-pub(crate) type Taken = Box<dyn FnOnce()>;
-
-/// Takes the state out of a garbage cell, which is then empty.
-unsafe fn clear(node: &Node) -> Option<Taken> {
+/// Lets go of what a garbage cell holds, which is then empty.
+unsafe fn clear(node: &Node) {
     let object = node.address as *mut u8;
     unsafe {
         match node.kind {
@@ -439,7 +442,23 @@ unsafe fn clear(node: &Node) -> Option<Taken> {
             Kind::SharedQueue => super::shared::clear_queue(object),
             Kind::SharedStack => super::shared::clear_stack(object),
             Kind::SharedArray => super::shared::clear_array(object),
-            _ => None,
+            _ => {}
+        }
+    }
+}
+
+/// Lets go of one count of a garbage cell.
+unsafe fn release(object: *mut u8, kind: Kind) {
+    unsafe {
+        match kind {
+            Kind::Sync => super::sync::tondo_rt_sync_release(object.cast()),
+            Kind::Channel => super::tasks::tondo_rt_receiver_release(object.cast()),
+            Kind::Join => super::tasks::release_collected(object.cast()),
+            Kind::SharedMap => super::shared::tondo_rt_shared_map_release(object.cast()),
+            Kind::SharedQueue => super::shared::tondo_rt_shared_queue_release(object.cast()),
+            Kind::SharedStack => super::shared::tondo_rt_shared_stack_release(object.cast()),
+            Kind::SharedArray => super::shared::tondo_rt_shared_array_release(object.cast()),
+            _ => {}
         }
     }
 }
@@ -839,10 +858,16 @@ fn count_and_free(resumed: Option<fn()>, visitor: &mut Visitor) -> Option<(usize
     drop(registry);
     resumed();
     // Nothing reaches the garbage, so the workers may run meanwhile; no
-    // other collection does. Releasing the cells' states frees the cycles,
-    // and the cells unregister.
-    let taken: Vec<Taken> = visitor.nodes.iter().filter(|n| !n.live).filter_map(|n| unsafe { clear(n) }).collect();
-    let streams = super::io::letting_go(|| taken.into_iter().for_each(crate::indirect::run));
+    // other collection does. Releasing the cells' states frees the cycles, and
+    // the cells unregister. Each has one count more meanwhile, and so outlives
+    // what the others let go of: its state goes where it is, with no memory for
+    // another place asked of a heap that may have none.
+    let cells = || visitor.nodes.iter().filter(|n| !n.live && n.kind.is_cell());
+    cells().for_each(|n| _ = unsafe { &*(n.address as *const AtomicUsize) }.fetch_add(1, Ordering::Relaxed));
+    let streams = super::io::letting_go(|| {
+        cells().for_each(|n| unsafe { clear(n) });
+        cells().for_each(|n| unsafe { release(n.address as *mut u8, n.kind) });
+    });
     Some((freed, streams, cut))
 }
 
@@ -1198,6 +1223,199 @@ mod tests {
         all.iter().for_each(|&cell| unsafe { crate::sync::tondo_rt_sync_release(cell) });
         MOST.store(20, Ordering::SeqCst);
         assert_eq!((collect(), gone(0..200)), (Some(200), 200));
+    }
+
+    /// What a cell of another kind holds in the test below: a cell of `Hub`, three times
+    /// over, as a value that a buffer of a power of two has no whole number of.
+    type Thrice = [*mut crate::sync::SyncObject; 3];
+
+    /// The state of that cell: what holds it, and its kind.
+    #[repr(C)]
+    struct Hub(*mut u8, Kind);
+
+    /// How many of each were let go of.
+    static LET_GO: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+
+    unsafe extern "C" fn visit_held(value: *mut u8, visitor: *mut Visitor) {
+        for hub in unsafe { *(value as *const Thrice) } {
+            unsafe { (*visitor).edge(hub as *const u8, Kind::Sync, 0, 0) };
+        }
+    }
+
+    unsafe extern "C" fn release_held(value: *mut u8) {
+        LET_GO[0].fetch_add(1, Ordering::SeqCst);
+        for hub in unsafe { *(value as *const Thrice) } {
+            unsafe { crate::sync::tondo_rt_sync_release(hub) };
+        }
+    }
+
+    unsafe extern "C" fn visit_hub(value: *mut u8, visitor: *mut Visitor) {
+        let Hub(holder, kind) = unsafe { (value as *const Hub).read() };
+        unsafe { (*visitor).edge(holder, kind, 0, 0) };
+    }
+
+    unsafe extern "C" fn release_hub(value: *mut u8) {
+        LET_GO[1].fetch_add(1, Ordering::SeqCst);
+        let Hub(holder, kind) = unsafe { (value as *const Hub).read() };
+        match kind {
+            Kind::Group => unsafe { crate::tasks::tondo_rt_group_release(holder.cast()) },
+            _ => unsafe { release(holder, kind) },
+        }
+    }
+
+    unsafe extern "C" fn hash(_: *const u8) -> u64 {
+        7
+    }
+
+    unsafe extern "C" fn equal(_: *const u8, _: *const u8) -> u8 {
+        0
+    }
+
+    /// A cycle through each kind of cell goes with the allocator refusing the thread that
+    /// collects whatever it asks for, from before the stop to the end: what holds the
+    /// garbage is visited and let go of where it is.
+    #[test]
+    fn the_garbage_goes_with_no_memory_to_be_had() {
+        let path = "cycles::tests::the_garbage_goes_with_no_memory_to_be_had";
+        if crate::passes_alone(path, Some("it all went")) {
+            assert_eq!(crate::tasks::run_main(collects_refused), 0);
+        }
+    }
+
+    /// The cell that the result of the task below refers to.
+    static RESULT: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn gives_the_result(out: *mut u8) {
+        let hub = RESULT.load(Ordering::SeqCst) as *mut crate::sync::SyncObject;
+        unsafe { (out as *mut Thrice).write([hub; 3]) };
+    }
+
+    unsafe extern "C" fn collects_refused() -> i32 {
+        use crate::shared::*;
+        use crate::tasks::*;
+        type Glue = unsafe extern "C" fn(*mut u8);
+        let glue = |release: Glue| Some(unsafe { std::mem::transmute::<Glue, crate::compiled::Release>(release) });
+        let (held, visit) = (glue(release_held), Some(visit_held as Visit));
+        let map = crate::MapGlue {
+            hash,
+            key_eq: equal,
+            key_retain: None,
+            key_release: held,
+            value_retain: None,
+            value_release: held,
+            key_visit: visit,
+            value_visit: visit,
+            prompt: 0,
+            entry_size: 48,
+            value_offset: 24,
+        };
+        const KINDS: [Kind; 8] = [
+            Kind::Sync,
+            Kind::Channel,
+            Kind::Join,
+            Kind::Group,
+            Kind::SharedMap,
+            Kind::SharedQueue,
+            Kind::SharedStack,
+            Kind::SharedArray,
+        ];
+        let mut visitor = Visitor::new();
+        assert!(visitor.room(64) && visitor.edges.try_reserve(128).is_ok());
+        for kind in KINDS {
+            let hub = crate::sync::tondo_rt_sync_new(std::mem::size_of::<Hub>(), 8, glue(release_hub), Some(visit_hub));
+            // Four values, of three references each; the cell's own goes at the end.
+            unsafe { (*(hub as *const AtomicUsize)).fetch_add(12, Ordering::SeqCst) };
+            let value = [hub; 3];
+            let value = value.as_ptr() as *const u8;
+            let of = |length: usize| unsafe {
+                let array = crate::tondo_rt_array_new(24, length);
+                (0..length).for_each(|n| std::ptr::copy(value, crate::element(array, 24, n), 24));
+                array
+            };
+            let holder: *mut u8 = unsafe {
+                match kind {
+                    Kind::Sync => {
+                        let cell = crate::sync::tondo_rt_sync_new(96, 8, glue(release_four), Some(visit_four));
+                        let room = crate::sync::sync_value(cell as usize);
+                        (0..4).for_each(|n| std::ptr::copy(value, room.add(n * 24), 24));
+                        cell.cast()
+                    }
+                    Kind::Channel => {
+                        let channel = tondo_rt_channel_new(0, 0, 24, 8, held, visit, std::ptr::null(), 0);
+                        let sender = tondo_rt_sender_new(channel);
+                        let send = || tondo_rt_channel_send(sender, value.cast_mut(), std::ptr::null());
+                        // Seven of which three go: the last is at the start of the ring.
+                        (0..5).for_each(|_| send());
+                        let mut out: Thrice = [std::ptr::null_mut(); 3];
+                        (0..3).for_each(|_| _ = tondo_rt_channel_receive(channel, out.as_mut_ptr().cast()));
+                        (0..2).for_each(|_| send());
+                        tondo_rt_sender_release(sender);
+                        channel.cast()
+                    }
+                    Kind::Join | Kind::Group => {
+                        RESULT.store(hub as usize, Ordering::SeqCst);
+                        let body = crate::tondo_rt_fn_new(gives_the_result as *const u8, 0, None, None);
+                        let join = tondo_rt_spawn(body.cast(), 4, 24, 8, held, visit, -1, None);
+                        while !is_left(join) {
+                            tondo_rt_sleep(1_000_000);
+                        }
+                        // One value, of the four.
+                        (*(hub as *const AtomicUsize)).fetch_sub(9, Ordering::SeqCst);
+                        if kind == Kind::Join {
+                            join.cast()
+                        } else {
+                            let group = tondo_rt_group_new();
+                            tondo_rt_group_add(group, join, 0);
+                            group.cast()
+                        }
+                    }
+                    Kind::SharedMap => {
+                        let shared = tondo_rt_shared_map_from(crate::tondo_rt_map_new(48, 24), 48, 24, &map);
+                        let mut old: Thrice = [std::ptr::null_mut(); 3];
+                        for _ in 0..2 {
+                            tondo_rt_shared_map_insert(shared, value, value, old.as_mut_ptr().cast(), 0);
+                        }
+                        shared.cast()
+                    }
+                    Kind::SharedQueue => {
+                        let queue = tondo_rt_shared_queue_from(of(0), 24, None, held, visit, 0);
+                        (0..4).for_each(|_| tondo_rt_shared_queue_push(queue, value));
+                        queue.cast()
+                    }
+                    Kind::SharedStack => {
+                        let stack = tondo_rt_shared_stack_from(of(0), 24, None, held, visit, 0);
+                        (0..4).for_each(|_| tondo_rt_shared_stack_push(stack, value));
+                        stack.cast()
+                    }
+                    _ => {
+                        let array = of(4);
+                        // Its count is kept, so that its values go on to the shared one.
+                        (*(array as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
+                        tondo_rt_shared_array_from(array, 24, None, held, visit).cast()
+                    }
+                }
+            };
+            unsafe {
+                (crate::sync::sync_value(hub as usize) as *mut Hub).write(Hub(holder, kind));
+                crate::sync::tondo_rt_sync_release(hub);
+            }
+        }
+        crate::tasks::pause_here(crate::trace::frame_pointer());
+        let freed = crate::meta::asked::with_none(|| collect_then(Some(crate::tasks::go_on_here), &mut visitor));
+        let let_go = LET_GO.each_ref().map(|count| count.load(Ordering::SeqCst));
+        assert_eq!((freed, let_go), (Some(2 * KINDS.len() + 1), [4 * KINDS.len() - 6, KINDS.len()]));
+        assert!(registry().cells.is_empty());
+        assert_eq!(visitor.nodes.capacity(), 0, "the lists kept their memory past the collection");
+        eprintln!("it all went");
+        0
+    }
+
+    unsafe extern "C" fn visit_four(value: *mut u8, visitor: *mut Visitor) {
+        (0..4).for_each(|n| unsafe { visit_held(value.add(n * 24), visitor) });
+    }
+
+    unsafe extern "C" fn release_four(value: *mut u8) {
+        (0..4).for_each(|n| unsafe { release_held(value.add(n * 24)) });
     }
 
     /// The program's time ends as the task of `main` collects: its thread stands

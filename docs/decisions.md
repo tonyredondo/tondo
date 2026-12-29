@@ -24667,3 +24667,30 @@ E1102, and after a `return` with no value that of a last call is dropped.
 
 The compiler took the first half and never held the end of the body to it: a last `"text"`
 after `return 1` was read as an `Int`, and `() { return }` as a closure that never returns.
+
+## A collection for a shortage of memory needs none
+
+A collection may start because the program found no memory. Until 2026-12-28 it asked the
+heap for some itself, to list the threads, to count the objects and to hold what it freed,
+and a refusal there ended the program that the collection was to help.
+
+It counts with the room it can get. An object or a reference that finds none is left out
+and marks the collection as cut. What it refers to then has a reference that nobody
+accounts for, so it counts as held, with all it reaches: a cut collection frees less, and
+nothing in use. The room to walk from what is held is had with each object, so that walk
+is never cut. On the collector's thread a cut collection is followed by another while the
+last one freed something, before whoever waits for memory is told.
+
+The room for the cells there are is asked for before the world stops, with the program
+still running, and given back before whoever waits for memory is told. Lists kept from the start of the collector's thread, of a fixed size, were
+tried and gave nothing more for it: they cost each program that collects 4 to 8 MB of
+resident memory with room for 4,096 objects.
+
+What a garbage cell holds is let go of where it is, not moved out first. Each garbage cell
+has one count more meanwhile, so none is freed while another's values go. What a thread
+keeps for the next task or group, as a block or a spare group, it keeps where there is
+memory for its list, and gives back otherwise.
+
+Two things still ask the heap. The streams that the garbage held are put in a list to be
+closed on other threads, as a close may wait. And a run in a given order sorts the cells
+by age; without room for that it takes them as they come.

@@ -11,7 +11,7 @@
 //! one out lets go of it before it returns, once the readers that may
 //! still see it are done, which takes as long as their reads.
 
-use super::cycles::{self, Kind, Taken, Visit, Visitor};
+use super::cycles::{self, Kind, Visit, Visitor};
 use super::{
     ArrayHeader, EqualGlue, LIVE_OBJECTS, MapGlue, MapObject, Release, Retain, element, tondo_rt_array_new,
     tondo_rt_array_release, tondo_rt_map_entry, tondo_rt_map_insert, tondo_rt_map_len, tondo_rt_map_new,
@@ -565,10 +565,15 @@ unsafe fn free_node(node: *mut Node, glue: *const MapGlue, layout: Layout, offse
 }
 
 unsafe fn free_table(table: *mut Table, glue: *const MapGlue, layout: Layout, offset: usize, owned: bool) {
+    unsafe { free_nodes(&Box::from_raw(table), glue, layout, offset, owned) }
+}
+
+/// Frees a table's nodes, and leaves it empty.
+unsafe fn free_nodes(table: &Table, glue: *const MapGlue, layout: Layout, offset: usize, owned: bool) {
     unsafe {
-        let table = Box::from_raw(table);
         for bucket in table.buckets.iter() {
             let mut node = bucket.load(Ordering::Relaxed);
+            bucket.store(std::ptr::null_mut(), Ordering::Relaxed);
             while !node.is_null() {
                 let next = (*node).next.load(Ordering::Relaxed);
                 free_node(node, glue, layout, offset, owned);
@@ -634,17 +639,13 @@ pub(crate) unsafe fn visit_map(visitor: &mut Visitor, map: *mut u8) {
     }
 }
 
-/// Takes the entries out of a garbage map.
-pub(crate) unsafe fn clear_map(map: *mut u8) -> Option<Taken> {
+/// Lets go of a garbage map's entries, where they are.
+pub(crate) unsafe fn clear_map(map: *mut u8) {
     let m = unsafe { &*(map as *const SharedMap) };
-    let length = unsafe { &*m.table.load(Ordering::Acquire) }.buckets.len();
-    let buckets = (0..length).map(|_| AtomicPtr::new(std::ptr::null_mut())).collect();
-    let old = m.table.swap(Box::into_raw(Box::new(Table { buckets })), Ordering::AcqRel) as usize;
     for stripe in m.stripes.iter() {
         stripe.count.store(0, Ordering::Relaxed);
     }
-    let (glue, layout, offset) = (m.glue, m.node_layout(), m.value_offset);
-    Some(Box::new(move || unsafe { free_table(old as *mut Table, glue, layout, offset, true) }))
+    unsafe { free_nodes(&*m.table.load(Ordering::Acquire), m.glue, m.node_layout(), m.value_offset, true) };
 }
 
 /// `get` (with `out`) or `contains` (without): 1 when the key is present,
@@ -1228,20 +1229,18 @@ pub(crate) unsafe fn visit_queue(visitor: &mut Visitor, queue: *mut u8) {
     }
 }
 
-/// Takes the segments out of a garbage queue.
-pub(crate) unsafe fn clear_queue(queue: *mut u8) -> Option<Taken> {
+/// Frees a garbage queue's segments, with the values they hold.
+pub(crate) unsafe fn clear_queue(queue: *mut u8) {
     let q = unsafe { &*(queue as *const SharedQueue) };
-    let head = q.head.swap(std::ptr::null_mut(), Ordering::AcqRel) as usize;
+    let mut segment = q.head.swap(std::ptr::null_mut(), Ordering::AcqRel);
     q.tail.store(std::ptr::null_mut(), Ordering::Release);
-    let release = q.release;
-    Some(Box::new(move || unsafe {
-        let mut segment = head as *mut Segment;
-        while !segment.is_null() {
+    while !segment.is_null() {
+        unsafe {
             let next = (*segment).next.load(Ordering::Relaxed);
-            free_segment(segment, release);
+            free_segment(segment, q.release);
             segment = next;
         }
-    }))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1295,15 +1294,11 @@ impl SharedStack {
         }
     }
 
-    /// The nodes from the top, read at one instant.
-    fn nodes(&self) -> Vec<*mut StackNode> {
-        let mut nodes = Vec::new();
-        let mut node = self.top.load(Ordering::Acquire);
-        while !node.is_null() {
-            nodes.push(node);
-            node = unsafe { (*node).next };
-        }
-        nodes
+    /// The nodes from the top, read at one instant, each after the next one is known:
+    /// who takes it may free it.
+    fn nodes(&self) -> impl Iterator<Item = *mut StackNode> {
+        let some = |node: *mut StackNode| (!node.is_null()).then_some(node);
+        std::iter::successors(some(self.top.load(Ordering::Acquire)), move |&node| some(unsafe { (*node).next }))
     }
 }
 
@@ -1425,7 +1420,7 @@ pub unsafe extern "C" fn tondo_rt_shared_stack_snapshot(stack: *mut SharedStack)
     unsafe {
         let s = &*stack;
         let _pin = pin();
-        let nodes = s.nodes();
+        let nodes: Vec<_> = s.nodes().collect();
         let array = tondo_rt_array_new(s.size, nodes.len());
         for (index, &node) in nodes.iter().rev().enumerate() {
             copy_retained(stack_value(node), element(array, s.size, index), s.size, s.retain);
@@ -1463,16 +1458,12 @@ pub(crate) unsafe fn visit_stack(visitor: &mut Visitor, stack: *mut u8) {
     }
 }
 
-/// Takes the nodes out of a garbage stack.
-pub(crate) unsafe fn clear_stack(stack: *mut u8) -> Option<Taken> {
+/// Frees a garbage stack's nodes, with the values they hold.
+pub(crate) unsafe fn clear_stack(stack: *mut u8) {
     let s = unsafe { &*(stack as *const SharedStack) };
-    let nodes: Vec<usize> = s.nodes().into_iter().map(|node| node as usize).collect();
+    let nodes = s.nodes();
     s.top.store(std::ptr::null_mut(), Ordering::Release);
-    Some(Box::new(move || {
-        for node in nodes {
-            unsafe { free_stack_node(node as *mut StackNode) };
-        }
-    }))
+    nodes.for_each(|node| unsafe { free_stack_node(node) });
 }
 
 // ---------------------------------------------------------------------------
@@ -1681,18 +1672,13 @@ pub(crate) unsafe fn visit_array(visitor: &mut Visitor, array: *mut u8) {
     }
 }
 
-/// Takes the values out of a garbage array.
-pub(crate) unsafe fn clear_array(array: *mut u8) -> Option<Taken> {
+/// Lets go of a garbage array's values, where they are.
+pub(crate) unsafe fn clear_array(array: *mut u8) {
     let a = unsafe { &mut *(array as *mut SharedArray) };
-    let release = a.release.take()?;
-    let (size, length) = (a.size, a.length);
-    let mut values = vec![0u64; (size * length).div_ceil(8).max(1)];
-    unsafe { std::ptr::copy_nonoverlapping(a.values, values.as_mut_ptr() as *mut u8, size * length) };
-    Some(Box::new(move || {
-        for index in 0..length {
-            unsafe { release.call((values.as_mut_ptr() as *mut u8).add(index * size)) };
-        }
-    }))
+    let (values, length, size) = (a.values, a.length, a.size);
+    if let Some(release) = a.release.take() {
+        unsafe { release.each(values, length, size) };
+    }
 }
 
 #[cfg(all(test, any(debug_assertions, feature = "heap-checks")))]

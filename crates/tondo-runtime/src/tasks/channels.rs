@@ -211,6 +211,11 @@ impl Ring {
             return;
         }
         self.read(0, out, size);
+        self.skip(size);
+    }
+
+    /// Takes the first `size` bytes out, which stay where they are.
+    fn skip(&mut self, size: usize) {
         self.len -= size;
         self.start = if self.len == 0 { 0 } else { self.at(size) };
     }
@@ -242,19 +247,6 @@ impl Ring {
         if self.owned {
             unsafe { std::alloc::dealloc(self.data, std::alloc::Layout::array::<u8>(self.room).unwrap()) };
         }
-    }
-
-    /// Its values, of `size` bytes, in a ring of its own, which may outlive the
-    /// channel, and it empty.
-    pub(crate) fn take(&mut self, size: usize) -> Ring {
-        let taken = std::mem::replace(self, Ring::new());
-        if taken.owned || taken.len == 0 {
-            return taken;
-        }
-        let mut own = Ring::with_room(taken.len, size);
-        taken.unrolled(own.data);
-        own.len = taken.len;
-        own
     }
 }
 
@@ -347,13 +339,12 @@ pub unsafe extern "C" fn tondo_rt_channel_new(
     channel
 }
 
-/// Visits the buffered values for the cycle collector.
+/// Visits the buffered values for the cycle collector, where they are: compiled code
+/// reads a value wherever it lies, and expects no alignment of it.
 pub(crate) unsafe fn visit_channel(visitor: &mut Visitor, channel: *mut u8) {
     let c = unsafe { &*(channel as *const ChannelObject) };
-    let mut value = vec![0u64; c.size.div_ceil(8).max(1)];
     for index in 0..c.count {
-        c.buffer.read(index * c.size, value.as_mut_ptr() as *mut u8, c.size);
-        unsafe { visitor.visit(c.visit, value.as_mut_ptr() as *mut u8) };
+        unsafe { visitor.visit(c.visit, c.buffer.place(index * c.size)) };
     }
 }
 
@@ -363,19 +354,17 @@ pub(crate) unsafe fn visit_sender(visitor: &mut Visitor, sender: *mut u8) {
     visitor.edge(channel as *const u8, Kind::Channel, 0, 0);
 }
 
-/// Takes the buffered values out of a garbage channel.
-pub(crate) unsafe fn clear_channel(channel: *mut u8) -> Option<Taken> {
+/// Lets go of the values that a channel holds and no task has any more, where they
+/// are.
+pub(crate) unsafe fn clear_channel(channel: *mut u8) {
     let c = unsafe { &mut *(channel as *mut ChannelObject) };
-    let release = c.release?;
-    // Releasing the values may free the channel, and the room after it.
-    let (mut buffer, count, size) = (c.buffer.take(c.size), std::mem::take(&mut c.count), c.size);
-    Some(Box::new(move || {
-        let mut value = vec![0u64; size.div_ceil(8).max(1)];
-        for _ in 0..count {
-            buffer.pop(value.as_mut_ptr() as *mut u8, size);
-            unsafe { release.call(value.as_mut_ptr() as *mut u8) };
-        }
-    }))
+    let (Some(release), true) = (c.release, c.size > 0) else { return };
+    while c.count > 0 {
+        let value = c.buffer.place(0);
+        c.buffer.skip(c.size);
+        c.count -= 1;
+        unsafe { release.call(value) };
+    }
 }
 
 /// The `Sender` of a channel just made, which `channel` returns; none of the
@@ -833,19 +822,8 @@ pub unsafe extern "C" fn tondo_rt_receiver_release(channel: *mut ChannelObject) 
             cycles::forget(channel as *const u8);
         }
         crate::live::forget_object(channel as usize);
+        clear_channel(channel.cast());
         let c = &mut *channel;
-        if let Some(release) = c.release
-            && c.size > 0
-        {
-            let layout = std::alloc::Layout::from_size_align(c.size, c.align).unwrap();
-            let value = std::alloc::alloc(layout);
-            while c.count > 0 {
-                c.buffer.pop(value, c.size);
-                c.count -= 1;
-                release.call(value);
-            }
-            std::alloc::dealloc(value, layout);
-        }
         let layout = channel_layout(c.inline).0;
         LIVE_OBJECTS.gone_at(channel as usize, layout.size());
         std::ptr::drop_in_place(channel);
@@ -1213,7 +1191,7 @@ mod tests {
 
     /// A ring in room of another's keeps its values in order as they go around it,
     /// and moves them to room of its own when it grows past it, as its first is in the
-    /// middle, or is taken; each value is in one piece all the while, also of a size
+    /// middle; each value is in one piece all the while, also of a size
     /// that no power of two is a multiple of; values of no bytes take none.
     #[test]
     fn a_ring_keeps_its_values_in_order() {
@@ -1235,39 +1213,28 @@ mod tests {
             }
         }
         let (mut next, mut first) = (0u32, 0u32);
-        for take in [false, true] {
-            let mut room = [0u32; 12];
-            let mut ring = Ring { data: room.as_mut_ptr().cast(), room: 48, ..Ring::new() };
+        let mut room = [0u32; 12];
+        let mut ring = Ring { data: room.as_mut_ptr().cast(), room: 48, ..Ring::new() };
+        push(&mut ring, &mut next);
+        for _ in 0..7 {
             push(&mut ring, &mut next);
-            for _ in 0..7 {
-                push(&mut ring, &mut next);
-                whole(&ring, first..next);
-                pop(&mut ring, &mut first);
-            }
-            ring.push([].as_ptr(), 0);
-            assert!(!ring.owned && ring.start != 0);
-            let mut ring = match take {
-                false => ring,
-                true => {
-                    let taken = ring.take(24);
-                    assert!(ring.len() == 0 && !ring.owned);
-                    taken
-                }
-            };
-            assert_eq!(ring.owned, take);
-            for _ in 0..4 {
-                push(&mut ring, &mut next);
-            }
-            assert!(ring.owned);
-            for _ in 0..9 {
-                push(&mut ring, &mut next);
-                whole(&ring, first..next);
-                pop(&mut ring, &mut first);
-            }
-            assert_eq!(ring.byte(24) as u32, first + 1);
-            while ring.len() > 0 {
-                pop(&mut ring, &mut first);
-            }
+            whole(&ring, first..next);
+            pop(&mut ring, &mut first);
+        }
+        ring.push([].as_ptr(), 0);
+        assert!(!ring.owned && ring.start != 0);
+        for _ in 0..4 {
+            push(&mut ring, &mut next);
+        }
+        assert!(ring.owned);
+        for _ in 0..9 {
+            push(&mut ring, &mut next);
+            whole(&ring, first..next);
+            pop(&mut ring, &mut first);
+        }
+        assert_eq!(ring.byte(24) as u32, first + 1);
+        while ring.len() > 0 {
+            pop(&mut ring, &mut first);
         }
         // The first room of a ring of its own, which was of 64 bytes, and the next ones.
         let mut ring = Ring::new();

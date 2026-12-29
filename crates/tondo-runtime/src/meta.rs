@@ -465,7 +465,8 @@ fn budget(size: usize) {
     }
 }
 
-/// The allocator of the runtime's own tests, which counts what one thread asks of it.
+/// The allocator of the runtime's own tests, which counts what one thread asks of it,
+/// or refuses it.
 #[cfg(all(test, not(tondo_staticlib)))]
 pub(crate) mod asked {
     use std::alloc::{GlobalAlloc, Layout, System};
@@ -478,10 +479,15 @@ pub(crate) mod asked {
     /// The thread (`this_thread`), and how many blocks it took, moved or gave back.
     static THREAD: AtomicUsize = AtomicUsize::new(0);
     static TIMES: AtomicUsize = AtomicUsize::new(0);
+    static REFUSED: AtomicUsize = AtomicUsize::new(0);
+
+    fn is_this(thread: &AtomicUsize) -> bool {
+        let thread = thread.load(Ordering::Relaxed);
+        thread != 0 && thread == crate::tasks::this_thread()
+    }
 
     fn asks() {
-        let thread = THREAD.load(Ordering::Relaxed);
-        if thread != 0 && thread == crate::tasks::this_thread() {
+        if is_this(&THREAD) {
             TIMES.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -489,11 +495,11 @@ pub(crate) mod asked {
     unsafe impl GlobalAlloc for Asked {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             asks();
-            unsafe { System.alloc(layout) }
+            if is_this(&REFUSED) { std::ptr::null_mut() } else { unsafe { System.alloc(layout) } }
         }
         unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
             asks();
-            unsafe { System.realloc(block, layout, size) }
+            if is_this(&REFUSED) { std::ptr::null_mut() } else { unsafe { System.realloc(block, layout, size) } }
         }
         unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
             asks();
@@ -509,5 +515,13 @@ pub(crate) mod asked {
         work();
         THREAD.store(0, Ordering::SeqCst);
         TIMES.load(Ordering::Relaxed)
+    }
+
+    /// Runs `work` with no memory for this thread: of one thread at a time.
+    pub(crate) fn with_none<T>(work: impl FnOnce() -> T) -> T {
+        REFUSED.store(crate::tasks::this_thread(), Ordering::SeqCst);
+        let done = work();
+        REFUSED.store(0, Ordering::SeqCst);
+        done
     }
 }

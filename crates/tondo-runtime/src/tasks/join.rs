@@ -229,14 +229,15 @@ thread_local! {
     static SPARE_BLOCKS: Cell<*mut Vec<*mut Spawned>> = const { Cell::new(std::ptr::null_mut()) };
 }
 
-/// This thread's spare blocks.
-fn spare_blocks() -> &'static mut Vec<*mut Spawned> {
+/// This thread's spare blocks; none where there is no memory for their vector, as in a
+/// collection for a shortage.
+fn spare_blocks() -> Option<&'static mut Vec<*mut Spawned>> {
     let mut blocks = SPARE_BLOCKS.with(Cell::get);
     if blocks.is_null() {
         blocks = first_spare_blocks();
     }
     // Nothing that holds them calls back here.
-    unsafe { &mut *blocks }
+    unsafe { blocks.as_mut() }
 }
 
 /// Makes this thread's vector of spare blocks, with the room a first push
@@ -247,7 +248,16 @@ fn spare_blocks() -> &'static mut Vec<*mut Spawned> {
 #[inline(never)]
 fn first_spare_blocks() -> *mut Vec<*mut Spawned> {
     let room = if crate::heap::checked::on() { 0 } else { FIRST_SPARE_BLOCKS };
-    let blocks = Box::into_raw(Box::new(Vec::with_capacity(room)));
+    let mut spare = Vec::new();
+    if spare.try_reserve_exact(room).is_err() {
+        return std::ptr::null_mut();
+    }
+    let blocks: *mut Vec<*mut Spawned> =
+        unsafe { std::alloc::alloc(std::alloc::Layout::new::<Vec<*mut Spawned>>()) }.cast();
+    if blocks.is_null() {
+        return blocks;
+    }
+    unsafe { blocks.write(spare) };
     kept().blocks.set(blocks);
     SPARE_BLOCKS.with(|cell| cell.set(blocks));
     blocks
@@ -289,26 +299,24 @@ pub(super) unsafe fn let_go(join: *mut JoinObject) {
             std::alloc::dealloc(result, std::alloc::Layout::from_size_align((*join).size, (*join).align).unwrap());
         }
         std::ptr::drop_in_place(block);
-        let spare = spare_blocks();
         // In its room, or in more up to the bound; a vector made with none,
         // under the heap's check, keeps none.
-        if spare.len() < spare.capacity() {
+        if let Some(spare) = spare_blocks()
+            && (spare.len() < spare.capacity() || (1..SPARE_BLOCK_LIMIT).contains(&spare.capacity()) && grows(spare))
+        {
             spare.push(block);
-        } else if (1..SPARE_BLOCK_LIMIT).contains(&spare.capacity()) {
-            keep_growing(spare, block);
         } else {
             std::alloc::dealloc(block.cast(), std::alloc::Layout::new::<Spawned>());
         }
     }
 }
 
-/// Keeps a block where the thread's spare blocks have no room left, making
-/// more: apart, as it is a few times a thread, so that the usual keep tests
-/// only the room.
+/// Makes more room for the thread's spare blocks, where there is memory for it: apart,
+/// as it is a few times a thread, so that the usual keep tests only the room.
 #[cold]
 #[inline(never)]
-fn keep_growing(spare: &mut Vec<*mut Spawned>, block: *mut Spawned) {
-    spare.push(block);
+fn grows(spare: &mut Vec<*mut Spawned>) -> bool {
+    spare.try_reserve(1).is_ok()
 }
 
 /// Starts a task that calls the closure `body`, a `fn` object it takes,
@@ -988,20 +996,18 @@ pub(crate) unsafe fn visit_join(visitor: &mut Visitor, join: *mut u8) {
     }
 }
 
-/// Takes the result out of a garbage join.
-pub(crate) unsafe fn clear_join(join: *mut u8) -> Option<Taken> {
+/// Lets go of a garbage join's result, where it is.
+pub(crate) unsafe fn clear_join(join: *mut u8) {
     let j = unsafe { &mut *(join as *mut JoinObject) };
     if !j.done || j.taken {
-        return None;
+        return;
     }
-    let release = j.release?;
+    let (result, Some(release)) = (j.result, j.release) else { return };
     // A dump that shows the errors nobody read holds their list as it reads this
-    // one, whose result is whole until the collection has cleared all it frees.
+    // one, whose result is whole until then.
     unsafe { read(j) };
     j.taken = true;
-    let mut result = vec![0u64; j.size.div_ceil(8).max(1)];
-    unsafe { std::ptr::copy_nonoverlapping(j.result, result.as_mut_ptr() as *mut u8, j.size) };
-    Some(Box::new(move || unsafe { release.call(result.as_mut_ptr() as *mut u8) }))
+    unsafe { release.call(result) };
 }
 
 /// Visits a group's joins for the cycle collector; tasks still running
@@ -1038,26 +1044,54 @@ unsafe fn leave_to_task(join: *mut JoinObject) -> bool {
 
 pub(super) unsafe fn free_join(join: *mut JoinObject) {
     unsafe {
-        let collecting = cycles::collecting_here();
-        if collecting && leave_to_task(join) {
+        if cycles::collecting_here() {
+            if !leave_to_task(join) {
+                free_collected(join);
+            }
             return;
         }
         if (*join).visit.is_some() {
             cycles::forget(join as *const u8);
         }
-        // Where a collection runs in a task, that task owns none of them.
-        if !collecting {
-            finish_owned(join);
-        }
-        // One its `recover` has goes on nowhere else unless a wait asks. No
-        // task had the join where a collection lets go of it.
-        if collecting || current().is_null() {
+        finish_owned(join);
+        // One its `recover` has goes on nowhere else unless a wait asks.
+        if current().is_null() {
             (*join).tell_nobodys();
         } else if let Some(panic) = (*join).take_panic()
             && !(*join).delivered
         {
             crate::panics::rethrow(panic, false);
         }
+        free_with_result(join);
+    }
+}
+
+/// Lets go of one count of a join that is garbage, whose task has ended
+/// (`visit_join`): there is none to wait for.
+pub(crate) unsafe fn release_collected(join: *mut JoinObject) {
+    unsafe {
+        if (*join).rc.fetch_sub(1, Ordering::Release) == 1 {
+            std::sync::atomic::fence(Ordering::Acquire);
+            free_collected(join);
+        }
+    }
+}
+
+/// Frees a join that a collection let go of, whose task has ended. No task had it,
+/// and the one that the collection may run in owns none of them.
+unsafe fn free_collected(join: *mut JoinObject) {
+    unsafe {
+        if (*join).visit.is_some() {
+            cycles::forget(join as *const u8);
+        }
+        (*join).tell_nobodys();
+        free_with_result(join);
+    }
+}
+
+/// Frees a join, with the result that nobody took.
+unsafe fn free_with_result(join: *mut JoinObject) {
+    unsafe {
         read(join);
         if !(*join).taken
             && let Some(release) = (*join).release
@@ -1067,6 +1101,12 @@ pub(super) unsafe fn free_join(join: *mut JoinObject) {
         LIVE_OBJECTS.gone_at(join as usize, std::mem::size_of::<JoinObject>());
         let_go(join);
     }
+}
+
+/// Whether its task has ended and let go of it.
+#[cfg(test)]
+pub(crate) unsafe fn is_left(join: *mut JoinObject) -> bool {
+    unsafe { (*join).rc.load(Ordering::Acquire) == 1 && (*join).done }
 }
 
 #[cfg(test)]
@@ -1166,15 +1206,15 @@ mod tests {
             while unread() == 0 || !(*join).done {
                 waits::tondo_rt_sleep(1_000_000);
             }
-            let taken = clear_join(join.cast()).expect("a result");
-            assert_eq!(unread(), 0, "a dump would read a result that is let go");
-            taken();
+            clear_join(join.cast());
             tondo_rt_join_release(join);
         }
         0
     }
 
-    unsafe extern "C" fn let_go(_: *mut u8) {}
+    unsafe extern "C" fn let_go(_: *mut u8) {
+        assert_eq!(UNREAD.lock().unwrap().len(), 0, "a dump would read a result that is let go");
+    }
 
     #[test]
     fn a_dead_cycle_takes_its_unread_error_off_the_list() {

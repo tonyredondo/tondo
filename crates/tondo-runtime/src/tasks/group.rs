@@ -156,8 +156,8 @@ fn keep_group(group: Box<GroupObject>) {
 #[inline(never)]
 #[allow(clippy::vec_box)]
 fn first_spare_group(spare: &mut Vec<Box<GroupObject>>, group: Box<GroupObject>) {
-    if !crate::heap::checked::on() {
-        spare.reserve_exact(SPARE_GROUPS_KEPT);
+    // Nor where there is no memory for it, as in a collection for a shortage.
+    if !crate::heap::checked::on() && spare.try_reserve_exact(SPARE_GROUPS_KEPT).is_ok() {
         spare.push(group);
     }
 }

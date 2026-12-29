@@ -1,7 +1,7 @@
 //! `std.sync` (standard library 14.4.4): shared state behind locks that
 //! park tasks instead of blocking threads, semaphores and barriers.
 
-use super::cycles::{self, Kind, Taken, Visit, Visitor};
+use super::cycles::{self, Kind, Visit, Visitor};
 use super::tasks::{
     BARRIER, CANCELLED, CHANGE, Claim, LOCK, PERMIT, TURN, Task, Wait, blocked_in, current, deliver_all, hold_to_end,
     lock, lock_alone, lock_unseen, stops, unlock,
@@ -146,13 +146,13 @@ pub(crate) unsafe fn visit(visitor: &mut Visitor, cell: *mut u8) {
     unsafe { visitor.visit(o.visit, o.value) };
 }
 
-/// Takes the state out of a garbage cell.
-pub(crate) unsafe fn clear(cell: *mut u8) -> Option<Taken> {
+/// Lets go of a garbage cell's state, where it is.
+pub(crate) unsafe fn clear(cell: *mut u8) {
     let o = unsafe { &mut *(cell as *mut SyncObject) };
-    let release = o.release.take()?;
-    let mut state = vec![0u64; o.size.div_ceil(8).max(1)];
-    unsafe { std::ptr::copy_nonoverlapping(o.value, state.as_mut_ptr() as *mut u8, o.size) };
-    Some(Box::new(move || unsafe { release.call(state.as_mut_ptr() as *mut u8) }))
+    let (value, release) = (o.value, o.release.take());
+    if let Some(release) = release {
+        unsafe { release.call(value) };
+    }
 }
 
 /// A guard is the object's address, plus 1 when it holds it to read.

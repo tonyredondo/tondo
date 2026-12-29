@@ -12,7 +12,7 @@
 //! completes one of those operations first claims the wait, under that
 //! object's lock, and then notifies the task.
 
-use super::cycles::{self, Kind, Taken, Visit, Visitor};
+use super::cycles::{self, Kind, Visit, Visitor};
 use super::recorder;
 use super::trace::Origin;
 use super::{LIVE_OBJECTS, Release, Str, flush_stdout, runtime_fault};
