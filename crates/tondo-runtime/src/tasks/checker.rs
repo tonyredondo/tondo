@@ -636,8 +636,10 @@ pub(super) fn start() {
         return;
     }
     super::stalls::start();
-    spawn_thread(Some(256 * 1024), || {
+    spawn_quiet(Some(256 * 1024), || {
         if let Some((broken, look)) = watched() {
+            // The dump and the handlers of `exit` run the program's code.
+            quiet_no_more();
             report(&broken, &look);
         }
     });

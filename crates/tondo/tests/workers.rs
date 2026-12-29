@@ -12,6 +12,7 @@ use std::path::Path;
 const KNOWN: &[(&str, &str, &str)] = &[
     ("tasks/mod.rs", "WORKER", "what a worker keeps: lent by `worker` alone"),
     ("tasks/threads.rs", "RUNTIME_THREAD", "set as a runtime thread starts, read before a task moves off a host's"),
+    ("tasks/threads.rs", "QUIET", "set as a quiet thread starts, which runs no task"),
     ("tasks/threads.rs", "KEPT", "what the runtime keeps for the thread, read through `kept`, never inlined"),
     ("tasks/mod.rs", "LOOSE_CLEANUPS", "cleanups registered outside any task, as in unit tests"),
     ("contexts.rs", "SHOWING", "outside any task; a task keeps its own"),

@@ -229,11 +229,18 @@ fn enters_once_resumed(runner: &Runner, waits: bool) {
         }
         runner.stands_at(crate::trace::frame_pointer());
         runner.running.store(Runner::OUT, Ordering::SeqCst);
+        let mut told = false;
         let mut resumed = waits.then(|| RESUMED_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
         while stands() {
-            if over() && !ends_here() {
+            if !told && over() && !ends_here() {
                 // What it runs for a tool never ends.
-                crate::diagnostics::none_comes();
+                told = match waits {
+                    true => {
+                        crate::diagnostics::none_comes();
+                        true
+                    }
+                    false => crate::diagnostics::none_comes_if_free(),
+                };
             }
             resumed = match resumed {
                 Some(resumed) => Some(RESUMED.wait(resumed).unwrap_or_else(|e| e.into_inner())),

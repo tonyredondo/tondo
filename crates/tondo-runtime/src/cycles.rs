@@ -1034,7 +1034,7 @@ fn start_collector() {
 }
 
 /// Whether the collector's thread runs, started here if it did not.
-fn try_start_collector() -> bool {
+pub(crate) fn try_start_collector() -> bool {
     if COLLECTOR.swap(true, Ordering::SeqCst) {
         return true;
     }
@@ -1043,7 +1043,7 @@ fn try_start_collector() -> bool {
     let _outside = super::replay::Outside::enter();
     // What it frees may be as deep as what the main task may let go of,
     // as a long list. Mapped as it is used.
-    let started = super::tasks::try_spawn_thread(Some(super::tasks::MAIN_STACK), collector).is_ok();
+    let started = super::tasks::try_spawn_quiet(Some(super::tasks::MAIN_STACK), collector).is_ok();
     COLLECTOR.store(started, Ordering::SeqCst);
     started
 }

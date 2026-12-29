@@ -783,7 +783,7 @@ pub(super) const WATCH_PERIOD: Duration = Duration::from_millis(10);
 /// itself: nothing else wakes it.
 pub(crate) fn watch_network() {
     if exploring().is_none() {
-        WATCHER.start_once(|| spawn_thread(Some(64 * 1024), watch));
+        WATCHER.start_once(|| spawn_quiet(Some(64 * 1024), watch));
     }
 }
 

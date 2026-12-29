@@ -136,6 +136,26 @@ pub(crate) fn none_comes() {
     WRITTEN.notify_all();
 }
 
+/// `none_comes` for a thread that a signal may have stopped as it held the lock: takes
+/// it only if it is free, and says whether it did.
+pub(crate) fn none_comes_if_free() -> bool {
+    use std::sync::TryLockError;
+    let here = crate::tasks::this_thread();
+    let mut writing = match WRITING.try_lock() {
+        Ok(writing) => writing,
+        Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
+    };
+    let before = writing.now.len();
+    writing.now.retain(|one| one.thread != here);
+    let left = writing.now.len() < before;
+    drop(writing);
+    if left {
+        WRITTEN.notify_all();
+    }
+    true
+}
+
 /// Whether the locks that the end of the process takes come by `until`.
 #[cfg(any(debug_assertions, feature = "heap-checks"))]
 pub(crate) fn free(until: Instant) -> bool {

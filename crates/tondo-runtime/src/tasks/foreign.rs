@@ -214,7 +214,7 @@ pub extern "C" fn tondo_rt_foreign_enter() {
         crate::replay::calls_c();
         return;
     }
-    MONITOR.start_once(|| spawn_thread(Some(64 * 1024), monitor));
+    MONITOR.start_once(|| spawn_quiet(Some(64 * 1024), monitor));
     if MONITOR_ASLEEP.load(Ordering::SeqCst) && MONITOR_ASLEEP.swap(false, Ordering::SeqCst) {
         MONITOR.unpark();
     }
@@ -543,7 +543,7 @@ fn waits(end: Option<Instant>) {
 
 /// A timer was set before what the monitor waits until: it reads the first again.
 pub(super) fn keep_first() {
-    MONITOR.start_once(|| spawn_thread(Some(64 * 1024), monitor));
+    MONITOR.start_once(|| spawn_quiet(Some(64 * 1024), monitor));
     MONITOR.unpark();
 }
 
@@ -831,7 +831,7 @@ pub(crate) fn watch_busy() {
     if exploring().is_some() {
         return;
     }
-    MONITOR.start_once(|| spawn_thread(Some(64 * 1024), monitor));
+    MONITOR.start_once(|| spawn_quiet(Some(64 * 1024), monitor));
     if MONITOR_ASLEEP.load(Ordering::SeqCst) && MONITOR_ASLEEP.swap(false, Ordering::SeqCst) {
         MONITOR.unpark();
     }
@@ -993,7 +993,8 @@ pub unsafe extern "C" fn tondo_rt_callback(
 /// the runtime's locks. So this allocates nothing and takes no lock, but where one
 /// thread at a time runs the program: what it needs was made with the thread, and it
 /// tells the monitor only as it waits (`wait_pinned`). One inside of another may
-/// allocate, as the first has the thread's `room`.
+/// allocate, as the first has the thread's `room`, and so may one inside of more blocks
+/// than that takes.
 #[cold]
 #[inline(never)]
 unsafe fn called_from_outside(runner: &'static Runner, inner: crate::compiled::Run, frame: *mut u8) {
@@ -1357,6 +1358,79 @@ mod tests {
         REFUSED.store(true, Ordering::SeqCst);
         stop_runtime();
         assert!(!REFUSED.load(Ordering::SeqCst));
+    }
+
+    /// What blocks a signal on this thread, of those that the test asks about: one that
+    /// the program blocks, one that ends a program, a fault's and the profiler's.
+    fn blocks_here() -> [bool; 4] {
+        unsafe {
+            let mut blocked: libc::sigset_t = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut blocked);
+            ASKED_ABOUT.map(|signal| libc::sigismember(&blocked, signal) == 1)
+        }
+    }
+
+    const ASKED_ABOUT: [libc::c_int; 4] = [libc::SIGUSR2, libc::SIGTERM, libc::SIGSEGV, libc::SIGPROF];
+    const PROGRAMS: [bool; 4] = [true, false, false, false];
+    #[cfg(target_os = "linux")]
+    const QUIETS: [bool; 4] = [true, true, false, false];
+    static STANDS_IN: Mutex<Option<[bool; 4]>> = Mutex::new(None);
+
+    /// How many threads of the process block `these`, as the system says.
+    #[cfg(target_os = "linux")]
+    fn threads_that_block(these: [bool; 4]) -> usize {
+        let blocks = |thread: std::io::Result<std::fs::DirEntry>| {
+            // One that ends meanwhile has no such file.
+            let status = std::fs::read_to_string(thread.ok()?.path().join("status")).ok()?;
+            let blocked = status.lines().find_map(|line| line.strip_prefix("SigBlk:"))?;
+            let blocked = u64::from_str_radix(blocked.trim(), 16).unwrap();
+            Some(ASKED_ABOUT.map(|signal| blocked >> (signal - 1) & 1 == 1))
+        };
+        std::fs::read_dir("/proc/self/task").unwrap().filter_map(blocks).filter(|blocked| *blocked == these).count()
+    }
+
+    unsafe extern "C" fn says_what_it_blocks(_: *mut u8) {
+        *STANDS_IN.lock().unwrap() = Some(blocks_here());
+        RAN.store(true, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn has_every_quiet_thread() -> i32 {
+        super::super::workers::watch_network();
+        assert!(crate::cycles::try_start_collector());
+        let other = spawns(says_what_it_blocks);
+        // Computes, so that the monitor adds the worker that runs the other task.
+        unsafe {
+            tondo_rt_callback(crate::compiled::Run::new(computes_until_it_ran), std::ptr::null_mut(), None);
+        }
+        joins(other);
+        assert_eq!(*STANDS_IN.lock().unwrap(), Some(PROGRAMS), "the worker that the monitor added");
+        assert_eq!(blocks_here(), PROGRAMS, "the thread that started them");
+        // The monitor, the network's watcher, the checker and the collector.
+        #[cfg(target_os = "linux")]
+        awaits("the four quiet threads", || threads_that_block(QUIETS) == 4);
+        0
+    }
+
+    /// A handler of the program's may call it, on whichever thread has the signal. On the
+    /// monitor's it waited for the list of the threads in calls of C, which the monitor
+    /// may hold, and the program hung. A thread that runs none of the program's code
+    /// blocks all but its own faults, and one that it starts for the program does not.
+    #[test]
+    fn a_signal_to_the_process_goes_to_a_thread_of_the_program() {
+        let path = "tasks::foreign::tests::a_signal_to_the_process_goes_to_a_thread_of_the_program";
+        if !crate::passes_alone(path, None) {
+            return;
+        }
+        for (name, value) in [("TONDO_WORKERS", "1"), ("TONDO_CHECK_SCHEDULER", "1")] {
+            unsafe { std::env::set_var(name, value) };
+        }
+        unsafe {
+            let mut blocked: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut blocked);
+            libc::sigaddset(&mut blocked, libc::SIGUSR2);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &blocked, std::ptr::null_mut());
+        }
+        assert_eq!(run_main(has_every_quiet_thread), 0);
     }
 
     /// Each call deep keeps its own place, past the first ones too, and one

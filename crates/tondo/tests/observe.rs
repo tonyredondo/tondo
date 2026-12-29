@@ -13084,8 +13084,9 @@ fn main() {
     std::thread::sleep(Duration::from_secs(9));
     let mut printed = String::new();
     reader.read_to_string(&mut printed).unwrap();
-    let said = common::ended(over.take(), "a program whose output is read late").stderr;
-    assert_eq!(printed.trim_start_matches('x'), "the output\n", "{}", String::from_utf8_lossy(&said));
+    let ended = common::ended(over.take(), "a program whose output is read late");
+    let (output, said) = (printed.trim_start_matches('x'), String::from_utf8_lossy(&ended.stderr));
+    assert_eq!((output, ended.status.code()), ("the output\n", Some(0)), "{said}");
     let ended = common::ended(stays.take(), "a program with a call of C that stays");
     assert_eq!(ended.status.code(), Some(128 + libc::SIGTERM), "{}", String::from_utf8_lossy(&ended.stderr));
 }

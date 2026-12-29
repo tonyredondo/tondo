@@ -24297,14 +24297,17 @@ ends the program goes on past the stop for good, and stands, as any other does, 
 collection or a dump.
 
 A signal finds its thread anywhere, as where it allocates or holds a lock. So on a
-thread that runs a task the runtime allocates nothing and takes no lock for such a
-call, unless the run is recorded or in an order that a seed gives, or the call comes
-inside of another such. A thread that runs none needs a task, which takes both. What it
-keeps of a
-thread's calls of C is made before the thread runs Tondo code, and not at the first
-call. A worker that stood in meanwhile goes at the monitor's next look, which the
-thread does not wait for. And a thread that was in Tondo code does not stand there for
-who stops the world, who waits for it as for any that runs.
+thread that runs a task the runtime allocates nothing and takes no lock for such a call.
+That does not hold where the run is recorded or in an order that a seed gives, where the
+call comes inside of another such or of a call of C that the program made, or where the
+task is inside of more than 31 blocks as `within` and `recover`. A thread that runs none
+needs a task, which takes both. The runtime's threads that never run the program's code,
+as the monitor, block every signal but a fault's and the profiler's, so that one sent to
+the process goes to another. What it keeps of a thread's calls of C is made before the
+thread runs Tondo code, and not at the first call. A worker that stood in meanwhile goes
+at the monitor's next look, which the thread does not wait for. And a thread that was in
+Tondo code does not stand there for who stops the world, who waits for it as for any
+that runs.
 
 A handler that waits for what no task can give is a deadlock, which another thread may
 find now: it tells of it, runs what the runtime registered for the end, and ends the

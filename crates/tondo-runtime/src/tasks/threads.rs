@@ -309,7 +309,7 @@ impl RuntimeThread {
 /// one alone (`turn::starts`), outside of what it records, and collects nothing for it:
 /// its replay, which has the memory, would not.
 pub(crate) fn spawn_thread(stack: Option<usize>, body: impl FnOnce() + Send + 'static) -> RuntimeThread {
-    spawn_with(stack, None, body)
+    spawn(stack, None, Box::new(body), false)
 }
 
 /// `spawn_thread` with `stack`, or with `least`, if any, where the system refuses as
@@ -319,19 +319,84 @@ pub(super) fn spawn_with(
     least: Option<usize>,
     body: impl FnOnce() + Send + 'static,
 ) -> RuntimeThread {
-    let started = start_with(stack, least, Box::new(body)).or_else(|refused| {
+    spawn(stack, least, Box::new(body), false)
+}
+
+fn spawn(stack: Option<usize>, least: Option<usize>, body: Body, quiet: bool) -> RuntimeThread {
+    let started = start_with(stack, least, body, quiet).or_else(|refused| {
         match !crate::replay::on() && crate::cycles::collect_for_memory() {
-            true => start_with(stack, least, refused.1),
+            true => start_with(stack, least, refused.1, quiet),
             false => Err(refused),
         }
     });
     started.unwrap_or_else(|_| runtime_fault("cannot start a thread"))
 }
 
+/// `spawn_thread`, for a thread that never runs the program's code (`try_spawn_quiet`).
+pub(crate) fn spawn_quiet(stack: Option<usize>, body: impl FnOnce() + Send + 'static) -> RuntimeThread {
+    spawn(stack, None, Box::new(body), true)
+}
+
+/// `try_spawn_thread`, for a thread that never runs the program's code: a signal sent
+/// to the process goes to one that does. A handler of the program's may call it, and
+/// here it would find a lock of the runtime's taken by the thread that it stopped.
+pub(crate) fn try_spawn_quiet(
+    stack: Option<usize>,
+    body: impl FnOnce() + Send + 'static,
+) -> std::io::Result<RuntimeThread> {
+    start_boxed(stack, Box::new(body), true).map_err(|(error, _)| error)
+}
+
+thread_local! {
+    /// On a quiet thread, the signals that the program blocks, for the threads that
+    /// it starts, as a worker that the monitor adds.
+    static QUIET: Cell<Option<libc::sigset_t>> = const { Cell::new(None) };
+}
+
+/// The signals that the program blocks, on a quiet thread. Never inlined, as
+/// `this_thread`.
+#[inline(never)]
+fn quiet_here() -> Option<libc::sigset_t> {
+    QUIET.with(Cell::get)
+}
+
+/// Blocks `signals` alone on this thread, and gives those that it blocked.
+fn blocks_only(signals: &libc::sigset_t) -> libc::sigset_t {
+    unsafe {
+        let mut before: libc::sigset_t = std::mem::zeroed();
+        libc::pthread_sigmask(libc::SIG_SETMASK, signals, &mut before);
+        before
+    }
+}
+
+/// What a quiet thread blocks: all but the signals of a fault, which are the thread's
+/// own, and the profiler's, which samples whichever thread runs.
+fn all_but_its_own() -> libc::sigset_t {
+    unsafe {
+        let mut signals: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut signals);
+        for signal in crate::trace::FAULTS.into_iter().chain([libc::SIGSYS, libc::SIGPROF]) {
+            libc::sigdelset(&mut signals, signal);
+        }
+        signals
+    }
+}
+
+/// This thread, if quiet, runs the program's code from here on, as it ends the program.
+pub(super) fn quiet_no_more() {
+    if let Some(blocked) = QUIET.with(Cell::take) {
+        blocks_only(&blocked);
+    }
+}
+
 /// What a new thread runs.
 struct Start {
     body: Box<dyn FnOnce() + Send>,
     number: Arc<AtomicU64>,
+    /// The signals that the program blocks, where the new thread does not have them of
+    /// the one that starts it, and whether it is to be quiet.
+    blocked: Option<libc::sigset_t>,
+    quiet: bool,
 }
 
 /// For the tests: while set, the system starts no thread, as at its limit.
@@ -382,7 +447,7 @@ pub(crate) fn try_spawn_thread(
     stack: Option<usize>,
     body: impl FnOnce() + Send + 'static,
 ) -> std::io::Result<RuntimeThread> {
-    start_boxed(stack, Box::new(body)).map_err(|(error, _)| error)
+    start_boxed(stack, Box::new(body), false).map_err(|(error, _)| error)
 }
 
 /// `try_spawn_thread` with `stack`, or with `least` where the system refuses as much,
@@ -392,17 +457,13 @@ pub(super) fn try_spawn_with(
     least: usize,
     body: impl FnOnce() + Send + 'static,
 ) -> std::io::Result<RuntimeThread> {
-    start_with(Some(stack), Some(least), Box::new(body)).map_err(|(error, _)| error)
+    start_with(Some(stack), Some(least), Box::new(body), false).map_err(|(error, _)| error)
 }
 
 /// `start_boxed` with `stack`, or with `least`, if any, where that is refused.
-fn start_with(
-    stack: Option<usize>,
-    least: Option<usize>,
-    body: Box<dyn FnOnce() + Send>,
-) -> Result<RuntimeThread, Refused> {
-    start_boxed(stack, body).or_else(|refused| match least {
-        Some(_) => start_boxed(least, refused.1),
+fn start_with(stack: Option<usize>, least: Option<usize>, body: Body, quiet: bool) -> Result<RuntimeThread, Refused> {
+    start_boxed(stack, body, quiet).or_else(|refused| match least {
+        Some(_) => start_boxed(least, refused.1, quiet),
         None => Err(refused),
     })
 }
@@ -479,7 +540,7 @@ pub(crate) fn refused_for_now(error: &std::io::Error) -> bool {
 pub(crate) fn start_at_end(stack: Option<usize>, mut body: Box<dyn FnOnce() + Send>) -> Result<RuntimeThread, Refused> {
     let mut refused_since = None;
     loop {
-        match start_boxed(stack, body) {
+        match start_boxed(stack, body, false) {
             Ok(thread) => return Ok(thread),
             Err((error, back)) if refused_for_now(&error) && !waited_at_end(refused_since) => {
                 refused_since.get_or_insert_with(end_clock);
@@ -505,8 +566,8 @@ pub(crate) type Body = Box<dyn FnOnce() + Send>;
 /// Why the system refused a thread, and the body it was to run.
 pub(crate) type Refused = (std::io::Error, Body);
 
-/// `try_spawn_thread` of a boxed body, which a refusal gives back.
-fn start_boxed(stack: Option<usize>, body: Box<dyn FnOnce() + Send>) -> Result<RuntimeThread, Refused> {
+/// `try_spawn_thread` of a boxed body, or `try_spawn_quiet`, which a refusal gives back.
+fn start_boxed(stack: Option<usize>, body: Box<dyn FnOnce() + Send>, quiet: bool) -> Result<RuntimeThread, Refused> {
     #[cfg(test)]
     if let Some(error) = refused_in_test() {
         return Err((error, body));
@@ -523,6 +584,11 @@ fn start_boxed(stack: Option<usize>, body: Box<dyn FnOnce() + Send>) -> Result<R
         RUNTIME_THREAD.with(|runtime| runtime.set(true));
         let start = unsafe { Box::from_raw(start as *mut Start) };
         start.number.store(thread_id(), Ordering::SeqCst);
+        match start.blocked {
+            Some(blocked) if start.quiet => QUIET.with(|quiet| quiet.set(Some(blocked))),
+            Some(blocked) => _ = blocks_only(&blocked),
+            None => {}
+        }
         let _running = Running(start.number);
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         crate::unloading::std_key::find();
@@ -530,7 +596,12 @@ fn start_boxed(stack: Option<usize>, body: Box<dyn FnOnce() + Send>) -> Result<R
         std::ptr::null_mut()
     }
     let number = Arc::new(AtomicU64::new(NOT_BEGUN));
-    let start = Box::into_raw(Box::new(Start { body, number: number.clone() }));
+    let by_a_quiet_one = quiet_here();
+    // Blocked here while it starts: the new thread begins as this one is, and no signal
+    // finds it before it could block them.
+    let before = (quiet && by_a_quiet_one.is_none()).then(|| blocks_only(&all_but_its_own()));
+    let blocked = by_a_quiet_one.or(before);
+    let start = Box::into_raw(Box::new(Start { body, number: number.clone(), blocked, quiet }));
     let mut thread: libc::pthread_t = unsafe { std::mem::zeroed() };
     let status = unsafe {
         let mut attributes: libc::pthread_attr_t = std::mem::zeroed();
@@ -542,6 +613,9 @@ fn start_boxed(stack: Option<usize>, body: Box<dyn FnOnce() + Send>) -> Result<R
         libc::pthread_attr_destroy(&mut attributes);
         status
     };
+    if let Some(before) = before {
+        blocks_only(&before);
+    }
     if status != 0 {
         let start = unsafe { Box::from_raw(start) };
         return Err((std::io::Error::from_raw_os_error(status), start.body));
