@@ -1238,8 +1238,8 @@ pub fn Terminal(
     let native = fsNative.terminalTake(echo, lines, screen, if signals { 1 } else { 0 }, true)
     match fsNative.terminalStatus(ref native) {
         0 => Terminal { native }
-        1 => fail TerminalError.NotATerminal
-        _ => fail TerminalError.Taken
+        2 => fail TerminalError.Taken
+        _ => fail TerminalError.NotATerminal
     }
 }
 
@@ -1252,7 +1252,8 @@ pub fn Terminal.release(self) {
 /// variants, a key with Ctrl or Alt as one with that letter, and a lone
 /// Escape told from the start of a sequence by the pause after it. While a
 /// question of this module asks, the keys are its own. The channel closes
-/// when the terminal is given back.
+/// when the terminal is given back, and when it is gone, as when its window
+/// is closed.
 pub fn Terminal.keys(self): Receiver[Key] {
     keysOf(fsNative.terminalKeys(ref self.native))
 }
@@ -3396,6 +3397,7 @@ fn selected(
         query: if search { "" } else { none }
     }
     var query = ""
+    var ended = false
     choice.draw(terminalSize() ?? Size { columns: 80, rows: 24 })
     for {
         let key = if watching {
@@ -3436,6 +3438,7 @@ fn selected(
             none => {
                 fsNative.terminalEnded(ref mode)
                 tasksNative.checkpoint()
+                ended = true
                 break
             }
             _ => {}
@@ -3445,7 +3448,10 @@ fn selected(
     }
     fsNative.terminalRelease(ref mode)
     choice.clear()
-    let picked: Array[Int] = if many {
+    // With the terminal gone nobody pressed Enter: it is as when the input ends.
+    let picked: Array[Int] = if ended {
+        if many { initial } else { [0] }
+    } else if many {
         (0..options.length()).filter(index => marks[index]).collect()
     } else {
         [choice.shown.get(choice.chosen) ?? 0]
@@ -3574,7 +3580,9 @@ fn clipped(text: String, room: Int): String {
     "{kept}…"
 }
 
-/// An answer read without showing it, when the input is a terminal.
+/// An answer read without showing it, when the input is a terminal. It is
+/// empty when the input has ended, and where the terminal cannot be kept
+/// from showing what is typed, which is not read then.
 ///
 /// ```tondo
 /// import std.cli
@@ -3586,8 +3594,13 @@ pub fn secret(question: String): String {
     __console.print("{question}: ")
     _ = __console.flush()
     let mode = asking(false)
+    let status = fsNative.terminalStatus(ref mode)
+    if status == 3 {
+        __console.println("this terminal cannot hide what is typed")
+        return ""
+    }
     let text = __console.readLine().map(text => text.trim())
-    let hidden = fsNative.terminalStatus(ref mode) == 0
+    let hidden = status == 0
     fsNative.terminalRelease(ref mode)
     if hidden {
         __console.println("")

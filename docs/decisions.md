@@ -24466,3 +24466,32 @@ Refused:
   tests had passed, and each first build would take from 3 to 5 times as long.
 - **A rule for each shape**, as before: five of the six faults that those checks refuse
   are the ones that taught them.
+
+## The keys end with the terminal
+
+A program with `cli.Terminal` may go on once its terminal is closed, as one that handles
+SIGHUP. Its input is then ready for good and has nothing to read, so the task that waits
+for the keys asked again without end: 1.17 to 1.61 s of processor in 2 s.
+
+- **The channel of `terminal.keys()` closes when the terminal is gone**, as it does when it
+  is given back, and that of every level with it. A `for` over the keys ends, which is how
+  a program that reads them learns of it. The keys pressed before are given first.
+- **A question says what it says when the input has ended**, open as the terminal goes or
+  asked afterwards: `cli.ask` and `cli.confirm` give their default, `cli.choose` the first,
+  `cli.chooseMany` the `chosen` it was given, and `cli.secret` an empty text. What was under
+  the mark, or marked or typed so far, nobody confirmed.
+- **`cli.Terminal()` fails afterwards** with "the program's input is not a terminal", and
+  `release()` returns.
+- **Only what the system says of the terminal's other end tells that it is gone.** It may
+  refuse to tell when a key comes, as macOS's `kqueue` and `poll` do of `/dev/tty`, which
+  is the input of a script that came by a pipe. The input is then looked at each tenth of
+  a second with `select`, and is gone when it is ready and a read of it gives nothing, or
+  fails with the terminal answering no more, as it does there once the shell that led the
+  session has ended too.
+- **`cli.secret` reads nothing where what is typed would show**, and says so: whether the
+  echo is off is asked after setting it, as the system may refuse that. `cli.choose` and
+  `cli.chooseMany` ask by number there. An empty secret is what it gives of an input that
+  has ended, and the function has no error to give.
+
+Refused: to wait for keys that never come, which leaves a program that does nothing else
+there for good, with nothing to say why.

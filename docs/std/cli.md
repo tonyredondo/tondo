@@ -1123,7 +1123,9 @@ console.println(picked.map(index => parts[index]).join(", "))
 pub fn secret(question: String): String
 ```
 
-An answer read without showing it, when the input is a terminal.
+An answer read without showing it, when the input is a terminal. It is
+empty when the input has ended, and where the terminal cannot be kept
+from showing what is typed, which is not read then.
 
 ```tondo
 import std.cli
@@ -1360,7 +1362,8 @@ The keys pressed from now on: arrows, Enter and the rest as their own
 variants, a key with Ctrl or Alt as one with that letter, and a lone
 Escape told from the start of a sequence by the pause after it. While a
 question of this module asks, the keys are its own. The channel closes
-when the terminal is given back.
+when the terminal is given back, and when it is gone, as when its window
+is closed.
 
 ### Key
 
