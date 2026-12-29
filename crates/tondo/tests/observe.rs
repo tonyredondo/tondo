@@ -9541,7 +9541,7 @@ fn recording_ready(
     dumps: &str,
 ) -> (Started, BufReader<std::process::ChildStderr>, i32) {
     std::fs::write(dir.join(format!("{name}.to")), source).unwrap();
-    recording_of(dir, name, &format!("{name}.to"), dumps, Stdio::piped())
+    recording_of(dir, name, &format!("{name}.to"), dumps, Stdio::piped(), false)
 }
 
 /// `recording_ready` of the program or the package at `path`, which prints to
@@ -9552,9 +9552,14 @@ fn recording_of(
     path: &str,
     dumps: &str,
     printed: Stdio,
+    diagnostics: bool,
 ) -> (Started, BufReader<std::process::ChildStderr>, i32) {
+    let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+    if diagnostics {
+        command.env("TONDO_DIAGNOSTICS", "1");
+    }
     let mut tondo = Started::new(
-        common::command(env!("CARGO_BIN_EXE_tondo"))
+        command
             .args(["run", "--record", &format!("{name}.rec"), path])
             .current_dir(dir)
             .env("TONDO_DUMP", dumps)
@@ -9691,17 +9696,16 @@ fn a_signal_ends_a_recorded_run_whose_writer_is_stuck() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-writer-stuck");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    // The first child reads nothing, and holds its pipe until the program is gone, which
-    // kills the shell and not what it started. The other says so once the program took of
-    // it more than that pipe holds, and goes on until it takes no more. A pipe may be
-    // full with less than its 64 KiB, so it asks for no more than it needs.
+    // The first child keeps its input open without reading. The second
+    // announces itself before writing, as even its first chunk may fill
+    // the pipe before it can say anything else.
     let program = "import std.gzip
 import std.process
 
 fn main(): !process.ProcessError {
     let holds = \"(while kill -0 $PPID; do sleep 1; done) 2> /dev/null; true\"
     let reads = process.command(\"sh\", \"-c\", holds).stdin(process.Input.Pipe).stdout(process.Output.Pipe).start()?
-    let writes = \"head -c 150000 /dev/zero; echo ready >&2; exec cat /dev/zero\"
+    let writes = \"echo ready >&2; exec cat /dev/zero\"
     _ =
         process
             .command(\"sh\", \"-c\", writes)
@@ -9710,11 +9714,16 @@ fn main(): !process.ProcessError {
             .status()?
 }
 ";
-    let (mut tondo, mut errors, program) = recording_ready(&dir, "stuck", program, "off");
+    std::fs::write(dir.join("stuck.to"), program).unwrap();
+    let (tondo, mut errors, program) = recording_of(&dir, "stuck", "stuck.to", "off", Stdio::piped(), true);
+    // Only main and the task forwarding the child's output can wait.
+    // Wait for both, regardless of how many bytes the two pipes hold.
+    until_waiting(program as u32, 2, &dir.join("writer.dump"));
     assert_eq!(unsafe { libc::kill(program, libc::SIGTERM) }, 0);
+    let ran = common::ended_in(Duration::from_secs(60), tondo.take(), "the recording with a stuck writer");
     let mut said = String::new();
     errors.read_to_string(&mut said).unwrap();
-    assert_eq!(tondo.wait().unwrap().code(), Some(128 + libc::SIGTERM), "{said}");
+    assert_eq!(ran.status.code(), Some(128 + libc::SIGTERM), "{said}");
     assert!(!said.contains("ran out of time"), "{said}");
 }
 
@@ -13400,7 +13409,7 @@ fn a_run_cut_as_it_prints_replays_its_last_line() {
     for round in 0..8 {
         let (name, printed) = (format!("prints{round}"), dir.join(format!("printed{round}")));
         let output = std::fs::File::create(&printed).unwrap();
-        let (tondo, _errors, program) = recording_of(&dir, &name, "prints.to", "off", output.into());
+        let (tondo, _errors, program) = recording_of(&dir, &name, "prints.to", "off", output.into(), false);
         // The first by its turn or not, and the second as it prints.
         interrupts_twice(program);
         assert_eq!(common::ended(tondo.take(), "tondo run --record").status.code(), Some(130), "{name}");
@@ -14341,7 +14350,7 @@ fn a_debugger_stops_where_a_run_ended_in_c() {
              for (;;) {{\n        turns++;\n        if (turns % 100000 == 0) {{ {call} }}\n    }}\n    return turns;\n}}\n"
         );
         let Some(dir) = built_with_c(&format!("replay-ends-in-c-{name}"), &code, program, &["--debug"]) else { return };
-        let (tondo, _errors, pid) = recording_of(&dir, "spins", ".", "off", Stdio::piped());
+        let (tondo, _errors, pid) = recording_of(&dir, "spins", ".", "off", Stdio::piped(), false);
         interrupts_twice(pid);
         assert_eq!(common::ended(tondo.take(), "tondo run --record").status.code(), Some(130));
         let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"));
@@ -14377,7 +14386,7 @@ fn a_debugger_keeps_a_replay_whose_c_comes_back() {
         let n = unsafe { waits() }\n    console.println(\"{n}\")\n}\n";
     let Some(dir) = built_with_c("replay-comes-back", code, program, &["--debug"]) else { return };
     std::fs::write(dir.join("told"), [0]).unwrap();
-    let (tondo, _errors, pid) = recording_of(&dir, "waits", ".", "off", Stdio::piped());
+    let (tondo, _errors, pid) = recording_of(&dir, "waits", ".", "off", Stdio::piped(), false);
     interrupts_twice(pid);
     assert_eq!(common::ended(tondo.take(), "tondo run --record").status.code(), Some(130));
     let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"));
