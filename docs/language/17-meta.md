@@ -131,6 +131,11 @@ The standard library declares the annotations its modules read, as
 `@ignore`, `@omitNone`, `@secret`, `@deprecated`, and on a context's fields
 `@log` and `@label` ([Records](05-records.md)).
 
+Some are read before the program is checked, by what writes code from them:
+those of `std.protobuf` and the `id` of `@ffi.Interface`. Their arguments are
+literals, variants or a `const` that is one of these. For one made of others,
+as `Base + 1`, the compiler asks for the value itself (`E1619`).
+
 ## Reflection
 
 `std.reflect` reaches a value's fields and methods by their names, when the
