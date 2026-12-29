@@ -24713,3 +24713,16 @@ Whoever gave up one before has let go of the lock by then, after which it touche
 the channel. A channel that does not discard gives its count up as before, with no lock, as
 its release reads nothing after. What other objects do once their count goes down was read:
 none that is not the last touches the object again.
+
+## A `select` lets go of a value once its objects are unlocked
+
+A `select` locks the objects of all its arms to see which is ready, and again as its wait
+ends. A send to a channel that discards, with no `Receiver` left, let go of its value in
+the middle of it. That value may be the last `Sender` of a channel that another arm
+receives from, as a request with its reply, or a `Join` whose task sends on one: the first
+took a lock that its own thread held, and the program hung, computing for good.
+
+The value now goes once the objects are unlocked, with what a `select` left for then
+already, the panic of a task it waited for. Every other place that lets go of a value of
+the program's in a channel, a group, a join or a shared value does it with no lock held,
+which was read.

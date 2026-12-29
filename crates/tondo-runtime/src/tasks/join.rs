@@ -855,7 +855,8 @@ pub(super) unsafe fn finish_owned(join: *mut JoinObject) {
     }
 }
 
-/// What a finished task gives the task that waits for it.
+/// What a finished task gives the task that waits for it, and what else a `select`
+/// leaves to do for when its objects are unlocked.
 #[must_use]
 pub(super) enum Gave {
     /// Its result.
@@ -868,6 +869,10 @@ pub(super) enum Gave {
     Delivered(Box<crate::panics::Record>),
     /// Zeros: it ended with no value.
     Nothing,
+    /// The value of a send that no `Receiver` is left to take, and what lets go of it:
+    /// that runs its code, which may wait, or take the lock of another of the objects,
+    /// as the last `Sender` of a channel that the `select` receives from does.
+    Unsent(Release, *mut u8),
 }
 
 impl Gave {
@@ -885,6 +890,7 @@ impl Gave {
             Gave::Panic(panic) => crate::panics::rethrow(panic, true),
             Gave::Delivered(copy) => crate::panics::delivered(copy),
             Gave::Nothing => given_nothing(),
+            Gave::Unsent(release, value) => unsafe { release.call(value) },
         }
     }
 }

@@ -7426,6 +7426,36 @@ test servers {
     assert_eq!(status, 0, "{stdout}{stderr}");
 }
 
+/// A `select` that sends the last `Sender` of the channel it receives from to a channel
+/// that discards lets go of it with neither locked, in every order of the two ends: that
+/// the receiver of the first goes before the `select`, or while it waits for room.
+#[test]
+fn explores_a_select_that_sends_the_other_end() {
+    let tests = "
+fn leaves(inbox: Receiver[Sender[Int]]) {
+    _ = inbox
+}
+
+test ends {
+    let (full, inbox) = channel[Sender[Int]](1, discardWhenAbandoned: true)
+    let (first, _) = channel[Int](1)
+    full.send(first)
+    let job = spawn leaves(inbox)
+    let (reply, answers) = channel[Int](1)
+    let said =
+        select {
+            full.send(reply) => \"sent\"
+            let got = answers.receive() => \"received {got.isSome()}\"
+        }
+    assert(said == \"sent\" and answers.isClosed())
+    job.wait()
+}
+";
+    let dir = project("orders-of-a-select-that-sends", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "all", "--timeout", "60"]);
+    assert!(status == 0 && stdout.contains("orders, all that differ"), "{stdout}{stderr}");
+}
+
 /// `--schedules all` tries every order of a test, and one that fails is
 /// repeated by its choices, every time.
 #[test]

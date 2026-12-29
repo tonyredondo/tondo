@@ -1,0 +1,52 @@
+// A `select` that sends to a channel that discards, with nobody left to receive, lets go
+// of the value (11.13). That may close a channel of another of its arms, or wait for a
+// task that uses one: with the operation done, and not in the middle of it.
+import std.console
+
+/// A channel that discards, with nobody left to receive from it.
+fn abandoned[T: ~Copy + Send](): Sender[T] {
+    let (asks, _inbox) = channel[T](1, discardWhenAbandoned: true)
+    asks
+}
+
+/// Lets go of the receiver as `main` waits for room, or just before.
+fn leaves(inbox: Receiver[Sender[Int]], go: Receiver[Unit]) {
+    _ = go.receive()
+    _ = inbox
+}
+
+fn main() {
+    let asks = abandoned[Sender[Int]]()
+    let (reply, answers) = channel[Int](1)
+    let said = select {
+        asks.send(reply) => "sent"
+        let got = answers.receive() => "received {got.isSome()}"
+    }
+    // expect-stdout: sent, closed true
+    console.println("{said}, closed {answers.isClosed()}")
+
+    let (full, inbox) = channel[Sender[Int]](1, discardWhenAbandoned: true)
+    let (first, _) = channel[Int](1)
+    full.send(first)
+    let (goes, go) = channel[Unit](1)
+    let job = spawn leaves(inbox, go)
+    let (other, others) = channel[Int](1)
+    goes.send(())
+    let waited = select {
+        full.send(other) => "sent"
+        let got = others.receive() => "received {got.isSome()}"
+    }
+    // expect-stdout: sent after a wait, closed true
+    console.println("{waited} after a wait, closed {others.isClosed()}")
+    job.wait()
+
+    // The last `Join` of a task waits for it, which sends on a channel of the `select`.
+    let jobs = abandoned[Join[Unit]]()
+    let (gives, given) = channel[Int](1)
+    let told = select {
+        jobs.send(spawn gives.send(7)) => "sent"
+        let got = given.receive() => "received {got.isSome()}"
+    }
+    // expect-stdout: true
+    console.println("{told == "sent" or told == "received true"}")
+}

@@ -664,6 +664,11 @@ pub(super) unsafe fn drop_unsent(c: &ChannelObject, value: *mut u8) {
     }
 }
 
+/// The same in a `select`, whose objects are locked: for when they no longer are.
+fn unsent(c: &ChannelObject, value: *mut u8) -> Gave {
+    c.release.map_or(Gave::Value, |release| Gave::Unsent(release, value))
+}
+
 /// `receiver.receive()`: moves the next value into `out` and returns 1, or
 /// returns 0 once the channel is closed and empty, or if the task is
 /// cancelled (in a `defer`, only when it would wait).
@@ -1030,7 +1035,8 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
         let unlock_all = |locks: &[*const AtomicBool]| locks.iter().for_each(|l| unlock(&**l));
         lock_all(locks);
         // A task's panic that a case meets goes on once the objects are
-        // unlocked, and the code unwinds (language 15.9).
+        // unlocked, and the code unwinds (language 15.9). A value that nobody is
+        // left to receive is let go of then too.
         let mut gave = Gave::Value;
         for &index in order.iter() {
             let case = &mut cases[index];
@@ -1116,7 +1122,7 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
                 return -2;
             }
             SEND if waiters[won].state == DISCARDED => {
-                drop_unsent(&*(*(case.handle as *mut SenderObject)).channel, case.value)
+                gave = unsent(&*(*(case.handle as *mut SenderObject)).channel, case.value)
             }
             WAIT => gave = take(case.handle as *mut JoinObject, case.value),
             NEXT => {
@@ -1166,9 +1172,9 @@ pub(crate) fn awaited(counts: usize) -> String {
 }
 
 /// Completes one operation of a `select` if it is ready, with its object
-/// locked; returns a claim to deliver, if any, and gives in `gave` the
-/// panic of a task it waited for, which goes on once the objects are
-/// unlocked.
+/// locked; returns a claim to deliver, if any, and gives in `gave` what is
+/// left for when the objects are unlocked: the panic of a task it waited for,
+/// or a value to let go of.
 pub(super) unsafe fn try_case(case: &mut Case, gave: &mut Gave) -> Option<Option<Claim>> {
     unsafe {
         match case.kind {
@@ -1181,7 +1187,7 @@ pub(super) unsafe fn try_case(case: &mut Case, gave: &mut Gave) -> Option<Option
             SEND => {
                 let c = &mut *(*(case.handle as *mut SenderObject)).channel;
                 if discarding(c) {
-                    drop_unsent(c, case.value);
+                    *gave = unsent(c, case.value);
                     return Some(None);
                 }
                 try_send(c, case.value)
