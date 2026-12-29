@@ -409,6 +409,7 @@ fn on_task<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) 
     HOST_WORK.fetch_add(1, Ordering::SeqCst);
     // A virtual clock does not move while its tasks wait on the host.
     let virtual_clock = super::clock::host_begins();
+    let _held = super::tasks::holds_clock(|| true);
     let done = Done { wait: Some(waiting.clone()), ended: ended.clone(), virtual_clock };
     let out = slot.clone();
     let handle = runtime().spawn(async move {
@@ -529,11 +530,19 @@ pub unsafe extern "C" fn tondo_rt_http_client(
 // Request bodies
 // ---------------------------------------------------------------------------
 
-/// A stream of `std.io` that a body is read from; it holds a reference.
-pub(crate) struct Source(pub(crate) *mut StreamObject);
+/// A stream of `std.io` that a body is read from; it holds a reference, and is given
+/// to the host from here on.
+pub(crate) struct Source(pub(crate) *mut StreamObject, #[allow(dead_code)] crate::pipes::Given);
 
 unsafe impl Send for Source {}
 unsafe impl Sync for Source {}
+
+impl Source {
+    /// Takes over a reference to `stream`.
+    pub(crate) fn new(stream: *mut StreamObject) -> Source {
+        Source(stream, crate::io::given(stream))
+    }
+}
 
 impl Drop for Source {
     fn drop(&mut self) {
@@ -615,7 +624,7 @@ pub unsafe extern "C" fn tondo_rt_http_body_stream(
     content_type: *const Str,
 ) -> *mut NativeObject {
     unsafe { super::tasks::tondo_rt_handle_retain(input as *mut u8) };
-    native::new(Body::Stream(Mutex::new(Some(Source(input))), length, text(content_type)))
+    native::new(Body::Stream(Mutex::new(Some(Source::new(input))), length, text(content_type)))
 }
 
 #[unsafe(no_mangle)]
@@ -709,7 +718,7 @@ pub unsafe extern "C" fn tondo_rt_http_form_stream(
     length: i64,
 ) {
     unsafe { super::tasks::tondo_rt_handle_retain(input as *mut u8) };
-    let content = super::client::Content::Stream(Box::pin(stream_of(Source(input))), u64::try_from(length).ok());
+    let content = super::client::Content::Stream(Box::pin(stream_of(Source::new(input))), u64::try_from(length).ok());
     add_part(form, part(text(name), text(file_name), text(content_type), content));
 }
 

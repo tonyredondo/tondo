@@ -1,0 +1,14 @@
+// A task that reads a pipe whose two ends the program has waits for another task, as
+// at a channel: with none that writes, it is a deadlock.
+import std.console
+import std.io
+
+fn main() {
+    let (writer, reader) = io.pipe()
+    // expect-stdout: waits
+    console.println("waits")
+    console.println("{reader.readLine()}")
+    _ = writer.close()
+}
+
+// expect-panic: P0013

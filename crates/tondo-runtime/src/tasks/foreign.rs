@@ -210,6 +210,7 @@ pub extern "C" fn tondo_rt_foreign_enter() {
     // Where one thread at a time runs the program, no other is started in its
     // place, unless a call of a thread of C waits for the turn.
     if exploring().is_some() {
+        orders::c_goes_on();
         super::turn::goes_away();
         crate::replay::calls_c();
         return;
@@ -277,6 +278,7 @@ pub extern "C" fn tondo_rt_foreign_leave() {
     if super::turn::is_one_at_a_time() {
         crate::replay::waited();
         super::turn::comes_back();
+        orders::c_is_back();
     }
     enter_tondo();
     let state = in_c();
@@ -858,6 +860,7 @@ pub unsafe extern "C" fn tondo_rt_callback(
         let _held = turns.then(|| {
             let held = crate::replay::held();
             super::turn::comes_back();
+            orders::c_is_back();
             held
         });
         super::stop::enters(runner);
@@ -870,6 +873,7 @@ pub unsafe extern "C" fn tondo_rt_callback(
         runner.running.store(Runner::IN_C, Ordering::SeqCst);
         // C goes on, for as long as it likes.
         if turns {
+            orders::c_goes_on();
             super::turn::goes_away();
         }
         return;

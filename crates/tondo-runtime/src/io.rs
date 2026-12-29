@@ -92,6 +92,7 @@ pub(crate) fn host<R: Send + 'static>(long: bool, job: impl FnOnce() -> R + Send
     HOST_WORK.fetch_add(1, Ordering::SeqCst);
     // A virtual clock does not move while its tasks wait on the host.
     let virtual_clock = super::clock::host_begins();
+    let _held = super::tasks::holds_clock(|| true);
     let work: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
         // Calling `job` drops what it borrows, before the task goes on.
         let value = job();
@@ -140,6 +141,7 @@ pub(crate) fn host_cancellable<R: Send + 'static>(
     let (slot, waiting) = (result.clone(), wait.clone());
     HOST_WORK.fetch_add(1, Ordering::SeqCst);
     let virtual_clock = super::clock::host_begins();
+    let _held = super::tasks::holds_clock(|| true);
     submit(
         Box::new(move || {
             let value = job();
@@ -202,6 +204,7 @@ pub(crate) fn host_stopped<R: Send + 'static>(
     let (slot, waiting) = (ending.clone(), wait.clone());
     HOST_WORK.fetch_add(1, Ordering::SeqCst);
     let virtual_clock = super::clock::host_begins();
+    let _held = super::tasks::holds_clock(|| true);
     submit(
         Box::new(move || {
             let value = job();
@@ -240,13 +243,18 @@ pub(crate) fn host_stopped<R: Send + 'static>(
 /// polls without holding its worker until the future's waker notifies it;
 /// `None` when the task is cancelled first, which drops the future.
 pub(crate) fn wait_for<T>(future: impl std::future::Future<Output = T>) -> Option<T> {
-    wait_in(true, future)
+    wait_in(true, true, || true, future)
 }
 
 /// `wait_for`, for a call that brings something or takes a turn: `None`, with
 /// nothing begun, in a task that is to stop (`tasks::refused`). What only gives
 /// something out waits without it, as it goes on while there is room.
 pub(crate) fn bring<T>(future: impl std::future::Future<Output = T>) -> Option<T> {
+    bring_held(|| true, future)
+}
+
+/// `bring`, which holds the clock of an order while `holds` says so (`wait_in`).
+pub(crate) fn bring_held<T>(holds: impl Fn() -> bool, future: impl std::future::Future<Output = T>) -> Option<T> {
     // Built before the task is asked, not in the first poll, which takes what
     // is there: a cancel that came as it was built would not be seen. Not for a
     // task that is to stop already.
@@ -256,7 +264,7 @@ pub(crate) fn bring<T>(future: impl std::future::Future<Output = T>) -> Option<T
         }
         super::http::runtime();
     }
-    if super::tasks::refused() { None } else { wait_for(future) }
+    if super::tasks::refused() { None } else { wait_in(true, true, holds, future) }
 }
 
 /// The failure of a read that is not made (`tasks::refused`), which the check
@@ -264,8 +272,15 @@ pub(crate) fn bring<T>(future: impl std::future::Future<Output = T>) -> Option<T
 const REFUSED: i64 = 3;
 
 /// `wait_for`, polling in the runtime's context or, where the future needs
-/// none, as our sockets' readiness, without entering it each time.
-fn wait_in<T>(context: bool, future: impl std::future::Future<Output = T>) -> Option<T> {
+/// none, as our sockets' readiness, without entering it each time. `holds` says each
+/// time that it parks whether that holds the clock of an order. A pipe
+/// counts its own waits on the host and the virtual clock (`outside` is false).
+fn wait_in<T>(
+    context: bool,
+    outside: bool,
+    holds: impl Fn() -> bool,
+    future: impl std::future::Future<Output = T>,
+) -> Option<T> {
     use std::task::{Poll, Waker};
     crate::cycles::none_collecting("a future is waited for");
     if current().is_null() {
@@ -290,12 +305,14 @@ fn wait_in<T>(context: bool, future: impl std::future::Future<Output = T>) -> Op
             wait.leave();
             return Some(value);
         }
-        HOST_WORK.fetch_add(1, Ordering::SeqCst);
-        // A virtual clock does not move while its tasks wait on the host.
-        let virtual_clock = super::clock::host_begins();
+        HOST_WORK.fetch_add(usize::from(outside), Ordering::SeqCst);
+        // A pipe itself knows when its other end is outside the program.
+        let virtual_clock = if outside { super::clock::host_begins() } else { 0 };
+        let held = super::tasks::holds_clock(&holds);
         let woken = wait.block();
+        drop(held);
         super::clock::host_ended(virtual_clock);
-        HOST_WORK.fetch_sub(1, Ordering::SeqCst);
+        HOST_WORK.fetch_sub(usize::from(outside), Ordering::SeqCst);
         // A task cancelled since its wake stops too, before another poll or
         // try takes what came, a piece or a connection, which nobody would
         // have.
@@ -676,12 +693,13 @@ pub(crate) fn other_end_gone(stream: *mut StreamObject) -> Option<Gone> {
 }
 
 /// What a `Mode::Ready` host waits for: a socket of the workers' poller,
-/// which takes no allocation, or another future; or nothing at all, but that
-/// others have a turn before the operation goes on, which false says that
-/// they have not had.
+/// which takes no allocation, or another future; a pipe of the program's, until
+/// the first poll; or nothing at all, but that others have a turn before the
+/// operation goes on, which false says that they have not had.
 pub(crate) enum Ready {
     Socket(super::poll::Ready),
     Turn(bool),
+    Pipe(Option<super::pipes::Until>),
     Other(std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>),
 }
 
@@ -698,6 +716,11 @@ impl std::future::Future for Ready {
                 std::task::Poll::Pending
             }
             Ready::Other(future) => future.as_mut().poll(context),
+            ready @ Ready::Pipe(_) => {
+                let Ready::Pipe(until) = ready else { unreachable!() };
+                *ready = until.take().expect("a pipe to wait for").wait(false);
+                std::pin::Pin::new(ready).poll(context)
+            }
         }
     }
 }
@@ -1228,6 +1251,8 @@ pub struct StreamObject {
     /// or notes them; else empty. Said as it is made too: it does not change, and who
     /// asks may be the one thread that would end the wait of who holds the stream.
     over: Box<[usize]>,
+    /// The pipes it is over, said as it is made for the same reason.
+    pub(super) pipes: super::pipes::Pipes,
     /// Its place in `FILES`, changed with that lock held, or `NOT_LISTED` for
     /// good.
     place: AtomicUsize,
@@ -1788,10 +1813,21 @@ pub(crate) fn stream_over(host: Box<dyn Host>, others: &[*mut StreamObject], mod
     let file = others.iter().any(|&other| unsafe { (*other).file });
     let made = stream(host, mode, false);
     unsafe { (*made).file = file };
+    is_over(made, super::pipes::Pipes::over(others.iter().map(|&other| unsafe { &(*other).pipes })));
     if crate::race::on() {
         unsafe { (*made).over = things(made).into() };
     }
     made
+}
+
+/// Says which pipes a stream is over, as it is made.
+pub(crate) fn is_over(stream: *mut StreamObject, pipes: super::pipes::Pipes) {
+    unsafe { (*stream).pipes = pipes };
+}
+
+/// The stream is given to something outside of the program's tasks.
+pub(crate) fn given(stream: *mut StreamObject) -> super::pipes::Given {
+    super::pipes::Given::new(unsafe { &(*stream).pipes })
 }
 
 /// A new stream over `host`, with one reference, in `region` when it is
@@ -1830,6 +1866,7 @@ pub(crate) unsafe fn stream_in(
         mode,
         file: buffered,
         over: Box::default(),
+        pipes: Default::default(),
         place,
         descriptor,
         owed: AtomicUsize::new(0),
@@ -1915,8 +1952,16 @@ pub(crate) fn run_until<R: Send + 'static>(
         Mode::Host => host(false, move || op(&mut shared.state())),
         // Such a stream may be over a pipe, which the task then waits for with
         // the stream held, on the one worker there is.
-        Mode::Long if super::replay::on() && !current().is_null() => in_turn(stream, || op(&mut shared.state())),
-        Mode::Long => host(true, move || op(&mut shared.state())),
+        Mode::Long if one_at_a_time(stream) && !current().is_null() => in_turn(stream, || op(&mut shared.state())),
+        Mode::Long => {
+            let number = if unsafe { &(*stream).pipes }.any() { super::clock::current_domain() } else { 0 };
+            if number == 0 {
+                return host(true, move || op(&mut shared.state()));
+            }
+            // Keep the mutex on one thread even if the task changes workers.
+            // Another writer waits for its turn here, not on the host's mutex.
+            in_turn(stream, || host(true, move || super::clock::on_pool(number, || op(&mut shared.state()))))
+        }
         // A host that polls the runtime's futures reads off the thread of a
         // C host, where `wait_in` would poll them.
         Mode::Ready if crate::library() && shared.state().host.as_ref().is_some_and(|host| host.in_runtime()) => {
@@ -1968,10 +2013,60 @@ fn ends_in_place() -> bool {
     ROOM.load(Ordering::Relaxed) != 0
 }
 
-/// Who uses each `Mode::Long` stream of a recorded run that a task is at: the
+/// Whether a task runs what a `Mode::Long` stream does itself: in a recorded run, and
+/// in an order of the tasks where the stream is over a pipe, whose other end is a
+/// task's, so that the wait is the task's there too and not a thread's of the pool.
+fn one_at_a_time(stream: *mut StreamObject) -> bool {
+    super::replay::on() || super::tasks::deterministic() && unsafe { &(*stream).pipes }.any()
+}
+
+/// A stream operation can call another on its pool thread, as a
+/// multiWriter over another writer. The thread waiting for that turn
+/// lets the virtual clock move just as the task would.
+#[derive(Clone)]
+enum Turn {
+    Task(Arc<Wait>),
+    Pool(u32, Arc<std::sync::OnceLock<()>>),
+}
+
+impl Turn {
+    fn new() -> Turn {
+        if current().is_null() {
+            Turn::Pool(super::clock::current_domain(), Arc::default())
+        } else {
+            Turn::Task(Wait::new())
+        }
+    }
+
+    fn wait(self, stream: usize) {
+        match self {
+            Turn::Task(wait) => {
+                blocked_in(TURN, stream, || wait.block_fully());
+            }
+            Turn::Pool(number, ready) => {
+                super::clock::host_ended(number);
+                ready.wait();
+            }
+        }
+    }
+
+    fn wake(self) {
+        match self {
+            Turn::Task(wait) => {
+                Wait::fire(wait, 0);
+            }
+            Turn::Pool(number, ready) => {
+                super::clock::host_begins_for(number);
+                ready.set(()).unwrap();
+            }
+        }
+    }
+}
+
+/// Who uses each `Mode::Long` stream that a task is at (`one_at_a_time`): the
 /// waits of those that come after it, the first first.
 #[allow(clippy::type_complexity)]
-static TURNS: Mutex<Vec<(usize, VecDeque<Arc<Wait>>)>> = Mutex::new(Vec::new());
+static TURNS: Mutex<Vec<(usize, VecDeque<Turn>)>> = Mutex::new(Vec::new());
 
 /// Runs an operation of the current task on a stream once those before it are
 /// done with it: the lock of its state, held through what the operation waits
@@ -1987,7 +2082,7 @@ fn in_turn<R>(stream: *mut StreamObject, op: impl FnOnce() -> R) -> R {
         let mut turns = turns();
         match turns.iter_mut().find(|(at, _)| *at == stream as usize) {
             Some((_, waiting)) => {
-                let wait = Wait::new();
+                let wait = Turn::new();
                 waiting.push_back(wait.clone());
                 Some(wait)
             }
@@ -1998,7 +2093,7 @@ fn in_turn<R>(stream: *mut StreamObject, op: impl FnOnce() -> R) -> R {
         }
     };
     if let Some(wait) = mine {
-        blocked_in(TURN, stream as usize, || wait.block_fully());
+        wait.wait(stream as usize);
     }
     let result = op();
     let next = {
@@ -2011,7 +2106,7 @@ fn in_turn<R>(stream: *mut StreamObject, op: impl FnOnce() -> R) -> R {
         next
     };
     if let Some(next) = next {
-        Wait::fire(next, 0);
+        next.wake();
     }
     result
 }
@@ -2053,11 +2148,19 @@ fn ready<R: Send + 'static>(
             }
             continue;
         }
-        // A socket's readiness, with no deadline, needs no runtime's
-        // context to wait for.
-        let context = deadline.is_some() || !matches!(blocked, Ready::Socket(_));
         super::tasks::stalls::here(super::tasks::stalls::Point::Tried);
-        let waited = wait_in(context, async move {
+        // A pipe counts the tasks that wait for it alone. With a deadline the host's
+        // clock ends the wait too, and outside of a task nobody asks what it waits for.
+        let (outside, blocked) = match blocked {
+            Ready::Pipe(Some(until)) if deadline.is_none() && !current().is_null() => (false, until.wait(true)),
+            Ready::Pipe(Some(until)) if deadline.is_none() => (true, until.wait_on_pool()),
+            blocked => (true, blocked),
+        };
+        // A socket's readiness, with no deadline, needs no runtime's context to wait
+        // for, nor does a pipe: one would start the runtime, whose threads may call the
+        // program as far as a look for a deadlock knows.
+        let context = deadline.is_some() || outside && !matches!(blocked, Ready::Socket(_));
+        let waited = wait_in(context, outside, || outside, async move {
             match deadline {
                 Some(at) => tokio::time::timeout_at(at.into(), blocked).await.is_ok(),
                 None => {
@@ -2435,21 +2538,31 @@ pub(crate) fn close_later(let_go: Vec<usize>) {
 /// writer of gzip over a pipe that nobody reads never ends.
 static CLOSES: Mutex<(usize, Option<Arc<Wait>>)> = Mutex::new((0, None));
 
-/// One of those, over as it is dropped.
-pub(crate) struct Closing;
+/// One of those, over as it is dropped; and one over pipes, whose close writes to
+/// them or ends them, for the tasks that wait there.
+pub(crate) struct Closing {
+    file: bool,
+    _given: Vec<super::pipes::Given>,
+}
 
 impl Closing {
-    /// The close of `streams`, when one of them may write to a file.
+    /// The close of `streams`, when one of them may write to a file or is over a pipe.
     pub(crate) fn begins(streams: &[usize]) -> Option<Closing> {
-        streams.iter().any(|&stream| unsafe { (*(stream as *const StreamObject)).file }).then(|| {
-            CLOSES.lock().unwrap_or_else(|e| e.into_inner()).0 += 1;
-            Closing
+        let file = streams.iter().any(|&stream| unsafe { (*(stream as *const StreamObject)).file });
+        let given = streams.iter().map(|&stream| given(stream as *mut StreamObject));
+        let given: Vec<_> = given.filter(|given| !given.is_empty()).collect();
+        (file || !given.is_empty()).then(|| {
+            CLOSES.lock().unwrap_or_else(|e| e.into_inner()).0 += usize::from(file);
+            Closing { file, _given: given }
         })
     }
 }
 
 impl Drop for Closing {
     fn drop(&mut self) {
+        if !self.file {
+            return;
+        }
         let mut closes = CLOSES.lock().unwrap_or_else(|e| e.into_inner());
         closes.0 -= 1;
         let waits = if closes.0 == 0 { closes.1.take() } else { None };
@@ -2473,6 +2586,7 @@ pub(crate) fn wait_for_closes() {
     HOST_WORK.fetch_add(1, Ordering::SeqCst);
     // A virtual clock does not move while its tasks wait on the host.
     let virtual_clock = super::clock::host_begins();
+    let _held = super::tasks::holds_clock(|| true);
     wait.block_fully();
     super::clock::host_ended(virtual_clock);
     super::tasks::host_work_ended();
@@ -2899,6 +3013,7 @@ pub unsafe extern "C" fn tondo_rt_io_reader(
                 mode: Mode::Inline,
                 file: false,
                 over: Box::default(),
+                pipes: Default::default(),
                 place: AtomicUsize::new(NOT_LISTED),
                 descriptor: AtomicI32::new(-1),
                 owed: AtomicUsize::new(0),

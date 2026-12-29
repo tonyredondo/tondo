@@ -100,7 +100,12 @@ suite api {
   `attach(name, mediaType, bytes)`, `snapshot(name, value)` (compares the
   value's JSON with a file; `tondo test --update-snapshots` writes it, in a
   run whose tests all pass), and
-  `withVirtualTime` for code that sleeps. A skip counts once the cleanups
+  `withVirtualTime` for code that sleeps. A task waiting to read or write an
+  `io.pipe` lets virtual time advance while only the program's tasks have its
+  ends. This also applies to a write through `io.multiWriter`, `gzip.writer`
+  or `zstd.writer`. Giving an end to a process or the network holds the
+  clock during the wait until the last such end comes back.
+  A skip counts once the cleanups
   are over: a panic, a deadlock, a crash or `process.exit` in one, or the
   test's time running out, fails the test.
 - `tondo test --watch` runs the tests again as files change: those the
@@ -160,9 +165,21 @@ suite api {
   tasks share. Memory shared through `unsafe` is not seen: use `--schedules 50`
   for that. In VS Code it is *Test in Every Order*, which offers to debug the
   order that failed; through `tondo mcp`, `test` with those flags gives it as
-  `orders.failed_at`, for `debug_start` to take as `schedule`. Nothing waits for the clock
-  in these runs: time jumps to the next timer, and that it comes before an
-  answer is one more order, so a test with a timeout is tried both ways.
+  `orders.failed_at`, for `debug_start` to take as `schedule`.
+- While the tasks of these runs wait only for time or for one another, nothing waits
+  for the clock: time jumps to the next timer, and that it comes before another task's
+  answer is one more order, so a test with a timeout is tried both ways. While a task
+  waits for what only the machine gives, as the network, a process, standard input, a
+  signal or a call of C, time does not jump: it passes as it does outside, for every
+  task, so a limit neither cuts an answer that is on its way nor comes late, and a
+  `time.sleep` beside such a wait takes its time. A server that waits for who comes is
+  no such wait; who asks it is. A watch of `fs.watch` and the keys of a `cli.Terminal`
+  are one while they last. The limits of a server for a slow client, as `headTimeout`,
+  are not tried: a jump passes over them.
+- A `within` around the answer of another task, `within limit { answers.receive() }`,
+  fails in one of these orders though that task asks the network: the limit comes before
+  the task has begun to wait. Where that is not what the test is about, put the limit
+  around the wait itself, in the task that asks: `within limit { http.get(url) }`.
 - A statement of SQLite runs in these orders as a step of its task, and one that
   waits for a lock lets go on the task whose connection has it, so an order is the
   same twice. The time it waits at most, five seconds or what `PRAGMA busy_timeout`

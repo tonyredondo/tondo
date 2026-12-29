@@ -1277,6 +1277,11 @@ Dentro del dominio:
   cuenta como duradera aunque el canal o el lock se compartan con tareas de fuera
   del dominio: el reloj puede avanzar mientras una de ellas está a punto de
   despertarla, así que un test controla lo que espera dentro del dominio.
+- La espera de lectura o escritura en una `io.pipe` es duradera mientras
+  ambos extremos estén solo en manos de tareas del programa. Si un proceso,
+  la red u otro agente externo recibe un extremo, deja de serlo hasta que se
+  devuelva el último extremo cedido. Esto se aplica también a las esperas
+  que ya habían empezado.
 - Esperas sobre filesystem, red, procesos, reloj de pared, syscalls, callbacks
   o recursos que puedan recibir eventos externos nunca son duraderas. No se
   aceleran ni se simulan; doubles y transportes in-memory controlados son la
@@ -1766,11 +1771,13 @@ las tareas corren en otro orden:
 - y en las ventanas que el sistema deja entre dos pasos que otra tarea puede
   ver: entre dar a un socket su dirección y escuchar en él, cuando su archivo
   ya está y una conexión se rechaza, y entre enviar una señal al propio
-  programa y que llegue. Ahí la seed decide si la ventana dura, con una pausa
-  de unos milisegundos, o en un orden dado por sus elecciones, el reloj hasta
-  el siguiente temporizador como una elección más, y si dura, las demás tareas
-  corren antes: lo que en una ejecución normal pasa en microsegundos aparece en
-  las primeras seeds, y la seed que lo muestra lo muestra otra vez.
+  programa y que llegue. Ahí la seed decide si la ventana dura unos
+  milisegundos. En un orden dado por sus elecciones, que dure es una elección
+  más. Si dura, las demás tareas corren antes y, si el reloj puede saltar,
+  salta al siguiente temporizador antes de darles el turno. Aunque una espera
+  externa impida el salto, las demás tareas conservan ese turno. Así, lo que
+  en una ejecución normal pasa en microsegundos aparece en las primeras
+  seeds, y la seed que lo muestra lo muestra otra vez.
 
 La iteración `1` usa la seed de la invocación y cada iteración `i > 1` una seed
 derivada (`pct-single-worker-v1`: SplitMix64 de `seed + i·0x9e3779b97f4a7c15`).
@@ -1810,11 +1817,16 @@ El informe JSON da en `orders`, en cada intento, cuántos órdenes probó (`trie
 fueron todos (`complete`) y en cuál falló (`failed_at`, como `at:0.2.1`), que `tondo dap`
 toma en `schedule` igual que una seed.
 
-El reloj de estas ejecuciones es propio: nadie espera. El tiempo salta al siguiente
-temporizador cuando ninguna tarea puede correr, y que venza antes es una elección
-más, de modo que un timeout que llega antes que la respuesta es un orden como
-cualquier otro. `time.now()` y `time.unixTime()` dicen ese tiempo. La red, los
-archivos y los procesos siguen siendo los reales.
+El reloj de estas ejecuciones es propio. Mientras las tareas solo esperan al tiempo o
+unas a otras, el tiempo salta al siguiente temporizador cuando ninguna puede correr, y
+que venza antes es una elección más, de modo que un timeout que llega antes que la
+respuesta de otra tarea es un orden como cualquier otro. Mientras una tarea espera lo
+que solo la máquina puede dar (la red, un proceso, la entrada, una señal, una llamada a
+C), el tiempo no salta: pasa como en la máquina, para todas las tareas, y un límite
+vence cuando vencería en una ejecución normal. Un servidor HTTP que espera a quien
+llegue no cuenta como esa espera; quien le pregunta, sí. `time.now()` y
+`time.unixTime()` dicen ese tiempo. La red, los archivos y los procesos siguen siendo
+los reales.
 
 `--schedules` es incompatible con `--repeat`, `--retry`, `--allow-flaky`,
 `--list`, `--update-snapshots` y `--workers`, y con más de una iteración sigue la política

@@ -27,7 +27,7 @@ blocked {"program": "<pid>"}
 ```
 
 ```sh
-curl -s http://127.0.0.1:<port>/slow
+curl -s --retry 10 --retry-connrefused http://127.0.0.1:<port>/slow
 ```
 
 `requests` gives those in flight and the last served, with what each took and

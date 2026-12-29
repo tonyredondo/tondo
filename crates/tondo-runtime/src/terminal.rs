@@ -221,7 +221,7 @@ impl Stack {
 struct Taken {
     id: u64,
     /// 0 when it took the terminal, 1 without one, 2 when a `cli.Terminal`
-    /// already held it.
+    /// already held it, 3 when the system does not let it be set.
     status: i64,
     keys: Arc<Keys>,
 }
@@ -253,6 +253,17 @@ fn input_is_terminal() -> bool {
     super::io::tondo_rt_console_terminal(2) != 0
 }
 
+/// Whether it is there to be taken: macOS calls one that is gone a terminal still.
+fn terminal_is_there() -> bool {
+    input_is_terminal() && !GONE.load(Ordering::SeqCst)
+}
+
+/// Whether the terminal shows what is typed, or does not say that it does not.
+fn shows() -> bool {
+    let mut settings: libc::termios = unsafe { std::mem::zeroed() };
+    unsafe { libc::tcgetattr(0, &mut settings) != 0 || settings.c_lflag & libc::ECHO != 0 }
+}
+
 /// `terminalTake(echo, lines, screen, signals, program)`: a level of the
 /// stack, `signals` -1 to keep the program's. One `cli.Terminal` at a time.
 #[unsafe(no_mangle)]
@@ -269,7 +280,7 @@ pub extern "C" fn tondo_rt_terminal_take(
     let keys = Arc::new(Keys::default());
     let given = keys.clone();
     // One that is taken is said at once: its own output may be what waits.
-    if screen != 0 && input_is_terminal() && !(program != 0 && out_of_tondo(|| stack().taken())) {
+    if screen != 0 && terminal_is_there() && !(program != 0 && out_of_tondo(|| stack().taken())) {
         written();
     }
     // Out of Tondo code with the lock taken there, as the terminal may take
@@ -285,7 +296,7 @@ pub extern "C" fn tondo_rt_terminal_take(
 /// The number of the new level, 0 for none, and its status.
 fn take(keys: Arc<Keys>, echo: bool, lines: bool, screen: bool, signals: i64, program: bool) -> (u64, i64) {
     let mut stack = stack();
-    let status = if !input_is_terminal() {
+    let status = if !terminal_is_there() {
         1
     } else if program && stack.taken() {
         2
@@ -298,7 +309,7 @@ fn take(keys: Arc<Keys>, echo: bool, lines: bool, screen: bool, signals: i64, pr
     if stack.levels.is_empty() {
         let mut settings: libc::termios = unsafe { std::mem::zeroed() };
         if unsafe { libc::tcgetattr(0, &mut settings) } != 0 {
-            return (0, 1);
+            return (0, 3);
         }
         stack.bottom = Some(settings);
         started();
@@ -313,11 +324,18 @@ fn take(keys: Arc<Keys>, echo: bool, lines: bool, screen: bool, signals: i64, pr
     let mode = Mode { echo, lines, screen, signals: (signals >= 0).then_some(signals != 0) };
     stack.levels.push(Level { id, mode, program, keys });
     stack.apply();
+    // A question that hides what is typed asks nothing where it would show.
+    if !echo && !program && shows() {
+        stack.levels.pop();
+        stack.apply();
+        stack.left();
+        return (0, 3);
+    }
     (id, 0)
 }
 
 /// `terminalStatus`: 0 when the level took the terminal, 1 when there is
-/// none, 2 when a `cli.Terminal` already held it.
+/// none, 2 when a `cli.Terminal` already held it, 3 when it cannot be set.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_terminal_status(object: *mut NativeObject) -> i64 {
     native::get::<Taken>(object).map_or(1, |taken| taken.status)
@@ -555,6 +573,10 @@ pub extern "C" fn tondo_rt_terminal_keys(object: *mut NativeObject) -> *mut Nati
         keys.state().wanted = true;
         reading();
         WANTED.notify_waiters();
+        // After the level is there, for `read_keys`, which ends those it finds.
+        if GONE.load(Ordering::SeqCst) {
+            keys.end();
+        }
     }
     native::new(KeysOf(keys))
 }
@@ -612,49 +634,120 @@ fn available() -> usize {
 }
 
 /// How often the task that reads the keys asks again for those that the system
-/// refuses it.
+/// refuses it, and where it does not tell when one comes.
 const REFUSED_PACE: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// Reads what standard input has, for the level that wants keys, and says whether
-/// the system refused it: under the stack's lock, so that a question that comes
-/// after takes what is typed after it. So the read does not wait: a Ctrl-Z may have
-/// discarded what there was, and needs that lock to stop the program. The flag for
-/// that is of an opening of our own, as every process with this input shares its.
-fn take_bytes(pending: &mut Vec<u8>) -> Option<(Arc<Keys>, bool)> {
+/// Whether standard input would give something, if only its end, where the system does not
+/// tell when: macOS's `kqueue` and `poll` refuse `/dev/tty`, and its `select` does not.
+fn readable() -> bool {
+    unsafe {
+        let mut input: libc::fd_set = std::mem::zeroed();
+        libc::FD_SET(0, &mut input);
+        let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
+        libc::select(1, &mut input, std::ptr::null_mut(), std::ptr::null_mut(), &mut now) > 0
+    }
+}
+
+/// Whether the terminal gives lines, where a read of nothing is a Ctrl-D and not its end;
+/// or none where it does not say, as one that is gone.
+fn in_lines() -> Option<bool> {
+    let mut settings: libc::termios = unsafe { std::mem::zeroed() };
+    (unsafe { libc::tcgetattr(0, &mut settings) } == 0).then_some(settings.c_lflag & libc::ICANON != 0)
+}
+
+/// How a read of the keys went.
+enum Took {
+    /// What there was, which may be nothing.
+    Bytes,
+    /// The system refused it for now, or it is to be tried again after a pause.
+    Refused,
+    /// The terminal is gone.
+    End,
+}
+
+/// Reads what standard input has, for the level that wants keys, and says how that
+/// went: under the stack's lock, so that a question that comes after takes what is typed
+/// after it. So the read does not wait: a Ctrl-Z may have discarded what there was, and
+/// needs that lock to stop the program. The flag for that is of an opening of our own, as
+/// every process with this input shares its. With `untold` the end is to be found here.
+fn take_bytes(pending: &mut Vec<u8>, untold: bool) -> Option<(Arc<Keys>, Took)> {
     use std::io::ErrorKind::{Interrupted, WouldBlock};
     let stack = stack();
     let keys = top_wanting(&stack)?;
-    let count = available();
+    let mut count = available();
     if count == 0 {
-        return Some((keys, false));
+        // Read only where it may be the end, which gives nothing at once: in the
+        // background any read stops the program.
+        if !untold || !readable() {
+            return Some((keys, Took::Bytes));
+        }
+        if stack.own.is_none() {
+            return Some((keys, if in_lines().is_none() { Took::End } else { Took::Refused }));
+        }
+        count = 1;
     }
     super::tasks::stalls::here(super::tasks::stalls::Point::Typed);
     let input = stack.own.as_ref().map_or(0, AsRawFd::as_raw_fd);
     // Asked before: where C handles the signal that the read sends, the system makes the
     // read again by itself, for good, and with it this holds the lock.
     if super::io::refused(input) {
-        return Some((keys, true));
+        return Some((keys, Took::Refused));
     }
     let start = pending.len();
     pending.resize(start + count, 0);
     let read = unsafe { libc::read(input, pending[start..].as_mut_ptr().cast(), count) };
     let refused = read < 0 && !matches!(std::io::Error::last_os_error().kind(), Interrupted | WouldBlock);
+    let took = match read {
+        1.. => Took::Bytes,
+        0 if untold && in_lines() != Some(true) => Took::End,
+        // As macOS's `/dev/tty` once the session has no terminal, its leader gone too: in
+        // the background, where a read is refused as well, the terminal still answers.
+        ..0 if untold && refused && in_lines().is_none() => Took::End,
+        _ if untold || refused => Took::Refused,
+        _ => Took::Bytes,
+    };
     pending.truncate(start + read.max(0) as usize);
-    Some((keys, refused))
+    Some((keys, took))
 }
 
+/// The terminal is gone, as when its window is closed: no key comes any more. Only what
+/// the system says of its other end tells it, and nothing else that fails.
+static GONE: AtomicBool = AtomicBool::new(false);
+
+/// The keys that a terminal has, given to the level that wants them for as long as it is
+/// there: then those of every level end, as they do when it is given back.
 async fn read_keys() {
+    give_keys().await;
+    GONE.store(true, Ordering::SeqCst);
+    stack().levels.iter().for_each(|level| level.keys.end());
+}
+
+/// Until the terminal is gone.
+async fn give_keys() {
     use tokio::io::{Interest, unix::AsyncFd};
-    // Standard input stays open while the program runs.
-    let Ok(input) = (unsafe { AsyncFd::register_with_interest(0 as std::os::fd::RawFd, Interest::READABLE) }) else {
-        return;
-    };
-    // Until standard input has bytes to read.
+    // Standard input stays open while the program runs. The system may refuse to tell of
+    // it, as macOS's does of `/dev/tty`: it is looked at now and then.
+    let input = unsafe { AsyncFd::register_with_interest(0 as std::os::fd::RawFd, Interest::READABLE) }.ok();
+    // Whether standard input has something to read, once it has, or none will come: a
+    // terminal that is gone is ready for good, and has none.
     let bytes_come = || async {
+        let Some(input) = &input else {
+            while available() == 0 && !readable() {
+                tokio::time::sleep(REFUSED_PACE).await;
+            }
+            return true;
+        };
         loop {
-            let mut guard = input.readable().await?;
+            let Ok(mut guard) = input.readable().await else {
+                // The host's runtime ends, and this task with it.
+                std::future::pending::<()>().await;
+                continue;
+            };
             if available() > 0 {
-                return std::io::Result::Ok(());
+                return true;
+            }
+            if guard.ready().is_read_closed() {
+                return false;
             }
             guard.clear_ready();
         }
@@ -664,12 +757,12 @@ async fn read_keys() {
         let changed = WANTED.notified();
         tokio::pin!(changed);
         changed.as_mut().enable();
-        let Some((keys, refused)) = take_bytes(&mut pending) else {
+        let Some((keys, took)) = take_bytes(&mut pending, input.is_none()) else {
             pending.clear();
             changed.await;
             continue;
         };
-        let (codes, used) = decode(&pending, false);
+        let (codes, used) = decode(&pending, matches!(took, Took::End));
         pending.drain(..used);
         let deliver = |codes: Vec<i64>| {
             if !codes.is_empty() {
@@ -678,7 +771,10 @@ async fn read_keys() {
             }
         };
         deliver(codes);
-        if refused {
+        if matches!(took, Took::End) {
+            return;
+        }
+        if matches!(took, Took::Refused) {
             // In the background, where the signal that would stop the program is
             // ignored or handled by C, or no shell would bring it back: the keys stay
             // there, and nothing says when the program may read them.
@@ -688,7 +784,9 @@ async fn read_keys() {
         if !pending.is_empty() {
             // A sequence cut short: the rest comes at once, or a lone
             // Escape is told from the start of one by the pause after it.
-            if tokio::time::timeout(std::time::Duration::from_millis(30), bytes_come()).await.is_err() {
+            let rest = tokio::time::timeout(std::time::Duration::from_millis(30), bytes_come()).await;
+            // Where it is looked at now and then, the rest may be there untold.
+            if rest != Ok(true) && available() == 0 {
                 let (codes, used) = decode(&pending, true);
                 pending.drain(..used);
                 deliver(codes);
@@ -696,7 +794,7 @@ async fn read_keys() {
             continue;
         }
         tokio::select! {
-            came = bytes_come() => if came.is_err() {
+            came = bytes_come() => if !came {
                 return;
             },
             _ = changed => {}

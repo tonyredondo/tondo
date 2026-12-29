@@ -908,6 +908,11 @@ pub(crate) struct Kept {
     /// whether it runs the first stretch of a call, beside the owner.
     pub(super) turn: Cell<u64>,
     pub(super) beside: Cell<bool>,
+    /// Whether a call of C that it is in holds the clock of an order (`orders`).
+    pub(super) clock_held: Cell<bool>,
+    /// The virtual clock of a writer on an I/O thread, restored after each
+    /// job. The task itself may resume on a different worker.
+    pub(crate) pool_clock: Cell<u32>,
     /// The numbers its calls take next, from a run the others do not.
     ids: Cell<(u64, u64)>,
     /// How many waits for a task of its own hold it, during which it cannot
@@ -970,6 +975,8 @@ pub(crate) fn kept() -> &'static Kept {
             calling: AtomicBool::new(false),
             turn: Cell::new(0),
             beside: Cell::new(false),
+            clock_held: Cell::new(false),
+            pool_clock: Cell::new(0),
             ids: Cell::new((0, 0)),
             waiting: AtomicU32::new(0),
             number: AtomicU64::new(0),

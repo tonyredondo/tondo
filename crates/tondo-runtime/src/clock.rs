@@ -144,8 +144,37 @@ pub(crate) fn stopped(number: u32) {
 /// until `host_ended` is told the number given here, 0 without a domain.
 pub(crate) fn host_begins() -> u32 {
     let number = own();
-    with(number, |d| d.external += 1);
+    host_begins_for(number);
     number
+}
+
+/// The clock of a wait that may become the host's later. A detached task
+/// of an earlier domain has the host's clock by now.
+#[inline(never)]
+pub(crate) fn current_domain() -> u32 {
+    let number =
+        if current().is_null() { super::tasks::kept_if_made().map_or(0, |k| k.pool_clock.get()) } else { own() };
+    with(number, |d| d.number).unwrap_or(0)
+}
+
+/// Only a wait on an internal pipe can release a long operation's hold.
+/// Its other waits, and the rest of the pool's jobs, are still the host's.
+pub(crate) fn on_pool<R>(number: u32, job: impl FnOnce() -> R) -> R {
+    debug_assert!(current().is_null());
+    let saved = super::tasks::kept().pool_clock.replace(number);
+    let result = job();
+    super::tasks::kept().pool_clock.set(saved);
+    result
+}
+
+/// The host takes a wait, possibly on a thread other than the task's.
+pub(crate) fn host_begins_for(number: u32) {
+    with(number, |d| d.external += 1);
+}
+
+#[cfg(test)]
+pub(crate) fn held() -> bool {
+    with(own(), |d| d.external != 0).unwrap()
 }
 
 /// The host is done with a wait of that domain.

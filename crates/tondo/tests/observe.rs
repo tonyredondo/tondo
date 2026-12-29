@@ -7245,6 +7245,54 @@ fn recorded_and_replayed(dir: &Path, held: &[(&str, &Path)]) -> (std::process::O
     (recorded, took)
 }
 
+/// A pipe whose two ends the program has is waited for as a channel is: a wait that no
+/// task ends is a deadlock, however the task came to it, and a recorded run and its
+/// replay tell it too.
+#[test]
+fn a_pipe_that_only_tasks_have_is_told_in_a_deadlock() {
+    const WAITS: &str = r#"import std.env
+import std.gzip
+import std.io
+
+fn reads(from: io.Reader) {
+    _ = from.readText()
+}
+
+fn main() {
+    let (writer, reader) = io.pipe(4)
+    match env.get("WAITS") ?? "read" {
+        "line" => _ = reader.readLine()
+        "write" => {
+            _ = writer.write("full")
+            _ = writer.write("more")
+        }
+        "copy" => _ = io.copy(reader, io.discard())
+        "job" => (spawn reads(reader)).wait()
+        "gunzip" => _ = gzip.reader(reader).readText()
+        _ => reads(reader)
+    }
+    _ = writer.close()
+    _ = reader.close()
+}
+"#;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pipe-deadlocks");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("app.to"), WAITS).unwrap();
+    let build = ["build", "app.to", "--debug", "--output", "app"];
+    let built = common::command(env!("CARGO_BIN_EXE_tondo")).args(build).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for waits in ["read", "line", "write", "copy", "job", "gunzip"] {
+        let mut program = common::command(dir.join("app"));
+        let program = program.env("WAITS", waits).env("TONDO_DUMP", "off").stderr(Stdio::piped()).spawn().unwrap();
+        let run = common::ended_in(Duration::from_secs(60), program, waits);
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.code() == Some(101) && said.contains("panic[P0013]"), "{waits}: {said}");
+    }
+    let (recorded, _) = recorded_and_replayed(&dir, &[]);
+    assert!(String::from_utf8_lossy(&recorded.stderr).contains("panic[P0013]"));
+}
+
 /// A signal of a recorded run, kept once its worker took those that came and
 /// before it takes the queue again (`stalls::Point::Turn`), wakes nobody, as
 /// nobody sleeps yet: the worker, about to, sees it, and the program ends.

@@ -27,6 +27,9 @@ fn main(): Unit ! (cli.TerminalError | fs.FsError | io.IoError) {
     match env.args().get(0) ?? "" {
         "keys" => pressing()?
         "handled" => handled()?
+        "gone" => gone(env.args()[1])?
+        "asked" => asked(env.args()[1], env.args()[2])?
+        "each" => each(env.args()[1])?
         "screen" => drawing()?
         "elsewhere" => elsewhere()?
         "lost" => lost()?
@@ -315,6 +318,69 @@ fn handled(): !cli.TerminalError {
     console.println("released, then {key.wait()}")
 }
 
+/// Reads keys until there are no more, though its terminal is closed, and says at `path`
+/// what the terminal and the questions give then.
+fn gone(path: String): Unit ! (cli.TerminalError | fs.FsError) {
+    let hangups = process.signals(process.Signal.Hangup)
+    let terminal = cli.Terminal()?
+    let keys = terminal.keys()
+    console.println("taken")
+    var pressed: Array[cli.Key] = []
+    for key in keys {
+        console.println("key {key}")
+        pressed.push(key)
+    }
+    terminal.release()
+    let name = cli.ask("Name", default: "nobody")
+    let chosen = cli.choose("Pick", ["tea", "coffee"])
+    let second = match cli.Terminal() {
+        ok(_) => "taken"
+        err(error) => "{error}"
+    }
+    fs.writeText("{path}.part", "{pressed}, {name}, {chosen}, {second}")?
+    fs.rename("{path}.part", path)?
+    _ = hangups.receive()
+    time.sleep(time.hours(1))
+}
+
+/// Asks one question, and says at `path` what it gives though its terminal is closed.
+fn asked(which: String, path: String): Unit ! (cli.TerminalError | fs.FsError) {
+    let hangups = process.signals(process.Signal.Hangup)
+    let files = ["keep", "copy", "delete", "burn"]
+    let given = match which {
+        "choose" => "{cli.choose("What", files)}"
+        "search" => "{cli.choose("What", files, search: true)}"
+        "many" => "{cli.chooseMany("What", files, chosen: [3, 0])}"
+        "ask" => cli.ask("What", default: "nobody")
+        "confirm" => "{cli.confirm("What", default: true)}"
+        _ => "a secret of {cli.secret("What").length()}"
+    }
+    fs.writeText("{path}.part", given)?
+    fs.rename("{path}.part", path)?
+    _ = hangups.receive()
+}
+
+/// Asks with keys and with what is typed hidden, then reads keys until there are no more,
+/// though its terminal is closed, and says so at `path`.
+fn each(path: String): Unit ! (cli.TerminalError | fs.FsError) {
+    let hangups = process.signals(process.Signal.Hangup)
+    console.println("chose {cli.choose("Pick", ["tea", "coffee"])}")
+    console.println("secret of {cli.secret("Password").length()}")
+    let terminal = cli.Terminal()?
+    let keys = terminal.keys()
+    console.println("taken")
+    // Nobody else ends it where the keys do not.
+    let ended = within time.minutes(5) {
+        for key in keys {
+            console.println("key {key}")
+        }
+    }
+    terminal.release()
+    fs.writeText("{path}.part", if ended.isOk() { "ended" } else { "no end" })?
+    fs.rename("{path}.part", path)?
+    _ = hangups.receive()
+}
+
 fn draws(sizes: Receiver[cli.Size]) {
     for _ in sizes {
         console.println("drawn")
@@ -433,6 +499,8 @@ struct Terminal {
     written: Arc<Mutex<Vec<u8>>>,
     /// Where the next `expect` looks from.
     seen: usize,
+    /// What reads there, until the other end of its pipe is closed.
+    reads: Option<(OwnedFd, std::thread::JoinHandle<()>)>,
 }
 
 impl Terminal {
@@ -446,10 +514,7 @@ impl Terminal {
     /// As `start`, on a terminal of that size.
     fn start_at(argument: &str, shell: bool, columns: u16, rows: u16) -> Terminal {
         let program = program();
-        let (master, slave) = common::pseudo_terminal();
-        let size = libc::winsize { ws_row: rows, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0 };
-        unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
-        let mut command = if shell {
+        let command = if shell {
             // Interactive, as `set -m` alone does not bring a job back on
             // macOS; with no file of the environment's to read.
             let mut command = common::command("/bin/sh");
@@ -457,9 +522,16 @@ impl Terminal {
             command
         } else {
             let mut command = common::command(&program);
-            command.arg(argument);
+            command.args(argument.split(' '));
             command
         };
+        Terminal::start_command(command, columns, rows)
+    }
+
+    fn start_command(mut command: Command, columns: u16, rows: u16) -> Terminal {
+        let (master, slave) = common::pseudo_terminal();
+        let size = libc::winsize { ws_row: rows, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0 };
+        unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
         for set in [Command::stdin, Command::stdout, Command::stderr] {
             set(&mut command, Stdio::from(slave.try_clone().unwrap()));
         }
@@ -476,14 +548,32 @@ impl Terminal {
         drop(slave);
         let written = Arc::new(Mutex::new(Vec::new()));
         let (mut reading, into) = (std::fs::File::from(master.try_clone().unwrap()), written.clone());
-        std::thread::spawn(move || {
+        let (ends, end) = std::io::pipe().unwrap();
+        let reads = std::thread::spawn(move || {
             let mut buffer = [0u8; 4096];
+            let wait = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            let mut either = [wait(reading.as_raw_fd()), wait(ends.as_raw_fd())];
             // It ends when the program, and those it started, close the terminal.
-            while let Ok(count @ 1..) = reading.read(&mut buffer) {
-                into.lock().unwrap().extend_from_slice(&buffer[..count]);
+            loop {
+                let ready = unsafe { libc::poll(either.as_mut_ptr(), 2, -1) };
+                if ready > 0 && either[1].revents != 0 {
+                    return;
+                }
+                match reading.read(&mut buffer) {
+                    Ok(count @ 1..) => into.lock().unwrap().extend_from_slice(&buffer[..count]),
+                    _ => return,
+                }
             }
         });
-        Terminal { master, child, written, seen: 0 }
+        Terminal { master, child, written, seen: 0, reads: Some((end.into(), reads)) }
+    }
+
+    /// Closes it, as a window is closed: the program may go on.
+    fn close(&mut self) {
+        let (end, reads) = self.reads.take().unwrap();
+        drop(end);
+        reads.join().unwrap();
+        self.master = std::fs::File::open("/dev/null").unwrap().into();
     }
 
     fn send(&self, keys: &str) {
@@ -655,6 +745,14 @@ impl Drop for Job {
     }
 }
 
+/// What a process has taken of the processor, in hundredths of a second.
+#[cfg(target_os = "linux")]
+fn processor(process: u32) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{process}/stat")).unwrap();
+    let after: Vec<&str> = stat.rsplit_once(')').unwrap().1.split_whitespace().collect();
+    after[11..13].iter().map(|part| part.parse::<u64>().unwrap()).sum()
+}
+
 /// How many bytes are typed that a job of `terminal`'s shell did not read.
 #[cfg(target_os = "linux")]
 fn unread(terminal: &Terminal) -> i32 {
@@ -721,12 +819,7 @@ fn keys_refused_in_the_background_are_asked_for_now_and_then() {
     terminal.expect("taken\n");
     terminal.expect_mode(false, false);
     let job = Job::of(&terminal);
-    // What it has taken of the processor, in hundredths of a second.
-    let taken = || {
-        let stat = std::fs::read_to_string(format!("/proc/{}/stat", job.0)).unwrap();
-        let after = stat.rsplit_once(')').unwrap().1.split_whitespace().map(str::to_string).collect::<Vec<_>>();
-        after[11..13].iter().map(|part| part.parse::<u64>().unwrap()).sum::<u64>()
-    };
+    let taken = || processor(job.0 as u32);
     terminal.send("a");
     common::until("the key", || (unread(&terminal) == 1).then_some(()));
     let (from, since) = (taken(), std::time::Instant::now());
@@ -770,6 +863,236 @@ fn a_key_in_the_background_with_its_signal_handled_leaves_the_terminal_free() {
     terminal.expect("released, then none\n");
     assert_eq!(unread(&terminal), 1);
     std::fs::write(&front, "").unwrap();
+}
+
+/// A program that goes on once its terminal is closed reads no more keys, and takes no
+/// processor to wait for them; its questions have the answer of an input that ended.
+#[test]
+fn the_keys_end_with_the_terminal() {
+    let said = program().with_file_name("gone");
+    let _ = std::fs::remove_file(&said);
+    let mut terminal = Terminal::start(&format!("gone {}", said.display()), false);
+    terminal.expect("taken\n");
+    terminal.send("ab");
+    terminal.expect("key Char(b)\n");
+    terminal.close();
+    #[cfg(target_os = "linux")]
+    {
+        let from = processor(terminal.child.id());
+        // Time is what is under test: that nothing is done meanwhile.
+        std::thread::sleep(Duration::from_secs(2));
+        let took = processor(terminal.child.id()) - from;
+        assert!(took <= 60, "{took} hundredths of a second of processor in two seconds");
+    }
+    let text = common::until("the end of the keys", || std::fs::read_to_string(&said).ok());
+    assert_eq!(text, "[Char(a), Char(b)], nobody, 0, the program's input is not a terminal");
+}
+
+/// A question that is open as the terminal is closed gives what it gives of an input that
+/// ended, and nothing of what was half answered.
+#[test]
+fn a_question_ends_with_the_terminal() {
+    let questions = [
+        // Down twice: "delete" is under the mark.
+        ("choose", "\x1b[B\x1b[B", "❯ delete", "0"),
+        ("search", "bu", "❯ burn", "0"),
+        // "keep" loses its mark and "copy" gets one.
+        ("many", " \x1b[B ", "❯ ◉ copy", "[3, 0]"),
+        ("ask", "somebody", "somebody", "nobody"),
+        ("confirm", "n", "[Y/n]: n", "true"),
+        ("secret", "word", "", "a secret of 0"),
+    ];
+    for (which, keys, shown, expected) in questions {
+        let said = program().with_file_name(format!("asked-{which}"));
+        let _ = std::fs::remove_file(&said);
+        let mut terminal = Terminal::start(&format!("asked {which} {}", said.display()), false);
+        terminal.expect("What");
+        terminal.send(keys);
+        terminal.expect(shown);
+        terminal.close();
+        let text = common::until("the answer", || std::fs::read_to_string(&said).ok());
+        assert_eq!(text, expected, "{which}");
+    }
+}
+
+/// What `each` gives on its terminal: a choice waits for its key, what is typed at a
+/// question that hides it is not shown, the keys come, and end as it is closed.
+fn each_question(mut terminal: Terminal, said: &Path) {
+    terminal.expect("❯ tea");
+    terminal.expect_mode(false, false);
+    // Time is what is under test: nothing is answered before a key.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!terminal.text().contains("chose"), "{}", terminal.text());
+    terminal.send("\x1b[B");
+    terminal.expect("❯ coffee");
+    terminal.send("\r");
+    terminal.expect("chose 1\n");
+    terminal.expect("Password: ");
+    terminal.expect_mode(true, false);
+    terminal.send("hunter2\r");
+    terminal.expect("secret of 7\n");
+    terminal.expect("taken\n");
+    terminal.expect_mode(false, false);
+    for (keys, shown) in [("a", "Char(a)"), ("\x1b[A", "Up"), ("\x1b", "Escape"), ("b", "Char(b)")] {
+        terminal.send(keys);
+        terminal.expect(&format!("key {shown}\n"));
+    }
+    assert!(!terminal.text().contains("hunter2"), "{}", terminal.text());
+    terminal.close();
+    let text = common::until("the end of the keys", || std::fs::read_to_string(said).ok());
+    assert_eq!(text, "ended");
+}
+
+/// A program whose input is `/dev/tty`, as that of a script that came by a pipe, has a
+/// terminal as any. macOS does not tell when one read so has a key.
+#[test]
+fn an_input_that_is_the_sessions_terminal_is_one_as_any() {
+    let said = program().with_file_name("each");
+    let _ = std::fs::remove_file(&said);
+    let mut command = common::command("/bin/sh");
+    command.args(["-c", &format!("exec '{}' each '{}' < /dev/tty", program().display(), said.display())]);
+    each_question(Terminal::start_command(command, 100, 30), &said);
+}
+
+/// As under a window that is closed: the shell that leads the session ends by the hang-up,
+/// and the program, which handles it, goes on without a terminal. Its keys end.
+#[test]
+fn the_keys_end_after_the_shell_that_led_the_session() {
+    for (input, name) in [("", "led"), ("< /dev/tty", "led-tty")] {
+        let said = program().with_file_name(name);
+        let _ = std::fs::remove_file(&said);
+        let mut command = common::command("/bin/sh");
+        // Not its last command, which a shell may run in its own place.
+        command.args(["-c", &format!("'{}' each '{}' {input}; exit 3", program().display(), said.display())]);
+        each_question(Terminal::start_command(command, 100, 30), &said);
+    }
+}
+
+/// The program over C that stands for the system where it refuses, by the words in
+/// `REFUSES`: "waits", to tell when standard input has a key; "opens", to open it again;
+/// "ends", to read a terminal that is gone, as macOS; "hides", to hide what is typed.
+#[cfg(target_os = "linux")]
+fn refused() -> PathBuf {
+    static BUILT: Mutex<Option<PathBuf>> = Mutex::new(None);
+    const REFUSES: &str = r#"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <termios.h>
+#include <unistd.h>
+
+static int refuses(const char *what) {
+    const char *asked = getenv("REFUSES");
+    return asked && strstr(asked, what);
+}
+
+int epoll_ctl(int poll, int what, int fd, struct epoll_event *event) {
+    if (what == EPOLL_CTL_ADD && fd == 0 && refuses("waits")) {
+        write(1, "refused\n", 8);
+        errno = EINVAL;
+        return -1;
+    }
+    return syscall(SYS_epoll_ctl, poll, what, fd, event);
+}
+
+ssize_t read(int fd, void *into, size_t count) {
+    struct termios settings;
+    struct stat of;
+    ssize_t got = syscall(SYS_read, fd, into, count);
+    if (got == 0 && refuses("ends") && !fstat(fd, &of) && S_ISCHR(of.st_mode) && tcgetattr(0, &settings)) {
+        errno = EIO;
+        return -1;
+    }
+    return got;
+}
+
+int open(const char *path, int flags, ...) {
+    va_list rest;
+    va_start(rest, flags);
+    int mode = va_arg(rest, int);
+    va_end(rest);
+    if (!strcmp(path, "/proc/self/fd/0") && refuses("opens")) {
+        errno = EACCES;
+        return -1;
+    }
+    return syscall(SYS_openat, AT_FDCWD, path, flags, mode);
+}
+
+int tcsetattr(int fd, int when, const struct termios *settings) {
+    if (!(settings->c_lflag & ECHO) && refuses("hides")) {
+        errno = EIO;
+        return -1;
+    }
+    return ioctl(fd, TCSETS + when, settings);
+}
+"#;
+    let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(path) = &*built {
+        return path.clone();
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("terminal-refused");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("refuses.c"), REFUSES).unwrap();
+    std::fs::write(
+        dir.join("tondo.toml"),
+        "[package]\nname = \"refused\"\n\n[native]\nlibraries = [\"librefuses.a\"]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/main.to"), PROGRAM).unwrap();
+    for (tool, arguments) in [
+        ("cc", ["-c", "-O1", "refuses.c", "-o", "refuses.o"].as_slice()),
+        ("ar", ["rcs", "librefuses.a", "refuses.o"].as_slice()),
+        (env!("CARGO_BIN_EXE_tondo"), ["build", ".", "--output", "refused"].as_slice()),
+    ] {
+        let output = common::command(tool).args(arguments).current_dir(&dir).output().unwrap();
+        assert!(output.status.success(), "{tool}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    *built = Some(dir.join("refused"));
+    dir.join("refused")
+}
+
+/// Where the system does not tell when a key comes, it is looked at now and then: a
+/// question is not answered for that, nor the terminal taken for gone.
+#[test]
+#[cfg(target_os = "linux")]
+fn keys_that_the_system_does_not_tell_of_are_looked_for() {
+    for refuses in ["waits", "waits ends", "waits opens"] {
+        let said = refused().with_file_name("each");
+        let _ = std::fs::remove_file(&said);
+        let mut command = common::command(refused());
+        command.arg("each").arg(&said).env("REFUSES", refuses);
+        let mut terminal = Terminal::start_command(command, 100, 30);
+        terminal.expect("refused\n");
+        terminal.seen = 0;
+        each_question(terminal, &said);
+    }
+}
+
+/// Where the terminal goes on showing what is typed, a secret is not read, and a choice
+/// is made by its number.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_secret_that_would_show_is_not_asked_for() {
+    let answers =
+        [("secret", "this terminal cannot hide", "", "a secret of 0"), ("choose", "Choose 1-4: ", "3\r", "2")];
+    for (which, shown, keys, expected) in answers {
+        let said = refused().with_file_name(format!("shown-{which}"));
+        let _ = std::fs::remove_file(&said);
+        let mut command = common::command(refused());
+        command.args(["asked", which]).arg(&said).env("REFUSES", "hides");
+        let mut terminal = Terminal::start_command(command, 100, 30);
+        terminal.expect(shown);
+        terminal.send(keys);
+        let text = common::until("the answer", || std::fs::read_to_string(&said).ok());
+        assert_eq!(text, expected, "{which}");
+    }
 }
 
 #[test]

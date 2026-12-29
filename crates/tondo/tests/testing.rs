@@ -3781,6 +3781,101 @@ test keepsAPointer {
     assert_eq!(stderr.matches("error[").count(), 2, "{stderr}");
 }
 
+/// An empty pipe waits for the writer, a full one for the reader. Both
+/// can sleep on the virtual clock while the other task waits for the pipe.
+#[test]
+fn the_virtual_clock_moves_while_a_task_waits_for_a_pipe() {
+    let tests = r#"import std.gzip
+import std.io
+import std.testing
+import std.time
+import std.zstd
+
+test waitsForTheWriter {
+    testing.withVirtualTime(
+        (_) {
+            let (writer, reader) = io.pipe()
+            let job =
+                spawn (() {
+                    time.sleep(time.seconds(3600))
+                    _ = writer.write("done")
+                    _ = writer.close()
+                })()
+            assert(reader.readText() == ok("done"))
+            job.wait()
+        },
+    )
+}
+
+test waitsForTheReader {
+    testing.withVirtualTime(
+        (_) {
+            let (writer, reader) = io.pipe(1)
+            let job =
+                spawn (() {
+                    time.sleep(time.seconds(3600))
+                    reader.readText()
+                })()
+            _ = writer.write("a")
+            _ = writer.write("b")
+            _ = writer.close()
+            assert(job.wait() == ok("ab"))
+        },
+    )
+}
+
+test waitsThroughCompression {
+    testing.withVirtualTime(
+        (_) {
+            for gzipFormat in [true, false] {
+                let (pipe, reader) = io.pipe(1)
+                let writer = if gzipFormat { gzip.writer(pipe) } else { zstd.writer(pipe) }
+                let job =
+                    spawn (() {
+                        time.sleep(time.seconds(1800))
+                        let input = if gzipFormat {
+                            gzip.reader(reader)
+                        } else {
+                            zstd.reader(reader)
+                        }
+                        input.readText()
+                    })()
+                _ = writer.write("a")
+                _ = writer.flush()
+                _ = writer.write("b")
+                _ = writer.close()
+                _ = pipe.close()
+                assert(job.wait() == ok("ab"))
+            }
+        },
+    )
+}
+
+test waitsForAnotherWriter {
+    testing.withVirtualTime(
+        (_) {
+            let (pipe, reader) = io.pipe(1)
+            let writer = io.multiWriter(pipe)
+            _ = pipe.write("a")
+            let first = spawn io.multiWriter(writer).write("b")
+            let second = spawn io.multiWriter(writer).write("b")
+            time.sleep(time.seconds(3600))
+            assert(reader.read(1) == ok("a".bytes()))
+            assert(reader.read(1) == ok("b".bytes()))
+            assert(reader.read(1) == ok("b".bytes()))
+            _ = first.wait()
+            _ = second.wait()
+            _ = pipe.close()
+        },
+    )
+}
+"#;
+    let dir = project("virtual-pipe", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--show-output", "--timeout", "10"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert_eq!(stdout.matches("at 3600s of virtual time").count(), 4, "{stdout}");
+}
+
 #[test]
 fn runs_on_a_virtual_clock() {
     let tests = "\
@@ -7460,6 +7555,37 @@ test ends {
     assert!(status == 0 && stdout.contains("orders, all that differ"), "{stdout}{stderr}");
 }
 
+/// Two tasks over a pipe have the orders of what each does with it, and one that waits
+/// for nobody is told of its deadlock in each.
+#[test]
+fn explores_the_orders_of_a_pipe() {
+    let tests = "import std.io
+
+test two {
+    let (writer, reader) = io.pipe(4)
+    let job = spawn (() {
+        for _ in 0..3 {
+            _ = writer.write(\"four\")
+        }
+        _ = writer.close()
+    })()
+    assert(reader.readText() == ok(\"fourfourfour\"))
+    job.wait()
+}
+
+test nobody {
+    let (writer, reader) = io.pipe()
+    _ = reader.readText()
+    _ = writer.close()
+}
+";
+    let dir = project("orders-of-a-pipe", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--filter", "two", "--schedules", "all"]);
+    assert!(status == 0 && stdout.contains("::two: 6 orders, all that differ"), "{stdout}{stderr}");
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--filter", "nobody", "--schedules", "all"]);
+    assert!(status == 1 && format!("{stdout}{stderr}").contains("P0013"), "{stdout}{stderr}");
+}
+
 /// `--schedules all` tries every order of a test, and one that fails is
 /// repeated by its choices, every time.
 #[test]
@@ -8134,6 +8260,345 @@ test aTimeoutWins {
     let (stdout, _, status) = tondo(&dir, &["test", "--filter", "aTimeoutWins", "--schedules", "all"]);
     assert_eq!(status, 1, "the timeout never won: {stdout}");
     assert!(stdout.contains("again in that order"), "{stdout}");
+}
+
+/// While a task waits for what only the machine can give, the clock of an order does
+/// not jump: a limit comes neither before an answer that is on its way nor after what
+/// it is to end. What sleeps an hour here, and what is limited to ten minutes, would
+/// come first or make the test run out of its time.
+#[cfg(unix)]
+#[test]
+fn the_clock_of_an_order_waits_for_the_machine() {
+    let tests = r#"import std.env
+import std.ffi
+import std.fs
+import std.http
+import std.io
+import std.net
+import std.process
+import std.time
+
+const Long: time.Duration = time.minutes(10)
+
+fn served(): http.Server ! http.HttpError {
+    var app = http.App()
+    app.get("/now", _ => http.Reply.text("now"))
+    app.get(
+        "/never",
+        (_) {
+            time.sleep(time.hours(1))
+            http.Reply.text("late")
+        },
+    )
+    app.start()?
+}
+
+test eachAnswerInAWithin {
+    let server = served()?
+    let got = within Long { http.get("{server.url()}/now")?.text()? }
+    server.stop()
+    assert(got.isOk())
+}
+
+test eachLimitOfAClient {
+    let server = served()?
+    let got = http.get("{server.url()}/never", timeout: time.milliseconds(100))
+    server.stop(grace: time.milliseconds(0))
+    assert(got.isErr())
+}
+
+fn silent(listener: net.Listener): !net.NetError {
+    let stream = listener.accept()?
+    time.sleep(time.hours(1))
+    stream.write("late")?
+}
+
+test eachLimitOfARead {
+    let listener = net.listen("127.0.0.1", 0)?
+    let peer = spawn silent(listener)
+    let stream = net.connect("127.0.0.1", listener.address().port)?
+    let got = stream.read(timeout: time.milliseconds(100))
+    peer.cancel()
+    assert(got.isErr())
+}
+
+fn asks(url: String, out: Sender[Bool]) {
+    out.send(http.get(url).isOk())
+}
+
+// The limit is of one task, and the wait of another, which has none. A limit that comes
+// before that one has begun to wait is an order like any other, so only the first has it.
+test firstLimitOfAnotherTask {
+    let server = served()?
+    let (out, answers) = channel[Bool](1)
+    let asker = spawn asks("{server.url()}/now", out)
+    let got = within Long { answers.receive() }
+    asker.wait()
+    server.stop()
+    assert(got.isOk())
+}
+
+test eachProcessAndItsPipe {
+    let done = within Long { process.command("true").run()? }
+    assert(done.isOk())
+    let child = process.command("echo", "hello").stdout(process.Output.Pipe).start()?
+    let read = within Long { child.stdout().readLine()? }
+    child.wait()?
+    assert(read.isOk())
+}
+
+// The other end is the process's, from when it is given.
+test eachPipeThatAProcessHas {
+    let (writer, reader) = io.pipe(1)
+    let child = process.command("echo", "hello").stdout(process.Output.Writer(writer)).start()?
+    let read = within Long { reader.readLine()? }
+    child.wait()?
+    assert(read.isOk())
+}
+
+test eachSignals {
+    let signals = process.signals(process.Signal.User1)
+    let child = process.command("sh", "-c", "kill -USR1 {env.processId()}").start()?
+    let first = within Long { signals.receive() }
+    child.wait()?
+    assert(first.isOk())
+    process.signal(env.processId(), process.Signal.User1)?
+    let second =
+        within Long {
+            select {
+                let came = signals.receive() => came.isSome()
+                time.sleep(time.hours(1)) => false
+            }
+        }
+    assert(second.isOk())
+}
+
+// As above: a task of the library waits for the changes.
+test firstChangeOfAFile {
+    let directory = fs.createTemporaryDirectory()?
+    let changes = fs.watch([directory])?
+    fs.writeText("{directory}/one", "one")?
+    let got = within Long { changes.receive() }
+    fs.remove(directory, recursive: true)?
+    assert(got.isOk())
+}
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn pthread_join(thread: UInt64, result: Pointer[Pointer[ffi.Void]?]?): ffi.CInt
+
+extern fn clock_gettime(clock: ffi.CInt, at: Pointer[Int64]): ffi.CInt
+
+/// The machine's clock, which no order moves.
+fn milliseconds(): Int {
+    unsafe {
+        let at = ffi.allocate[Int64](2)
+        _ = clock_gettime(0, at)
+        let (seconds, nanoseconds) = (at.read(), at.offset(1).read())
+        ffi.free(at)
+        seconds * 1000 + nanoseconds / 1_000_000
+    }
+}
+
+unsafe fn sleeps(_argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    time.sleep(time.milliseconds(50))
+    none
+}
+
+// `main` is in C meanwhile, which may be waiting for anything.
+test eachCallOfC {
+    let start = milliseconds()
+    unsafe {
+        let thread = ffi.allocate[UInt64](1)
+        _ = pthread_create(thread, none, sleeps, none)
+        _ = pthread_join(thread.read(), none)
+        ffi.free(thread)
+    }
+    assert(milliseconds() - start >= 49)
+}
+
+// Nobody waits for the machine: the server waits for who comes, and a channel of
+// signals is only there.
+test eachHourBesideAServerThatNobodyAsks {
+    let server = served()?
+    let _signals = process.signals(process.Signal.User2)
+    let start = time.now()
+    time.sleep(time.hours(1))
+    assert(http.get("{server.url()}/now")?.text()? == "now")
+    time.sleep(time.hours(1))
+    server.stop()
+    assert(start.elapsed() >= time.hours(2))
+}
+"#;
+    let dir = project("every-order-machine", tests);
+    for (filter, orders, passed) in [("::each", "all:20", 8), ("::first", "all:1", 2)] {
+        let (stdout, stderr, status) = tondo(&dir, &["test", "--filter", filter, "--schedules", orders]);
+        assert_eq!(status, 0, "{stdout}{stderr}");
+        assert!(stdout.contains(&format!("{passed} passed")), "{stdout}{stderr}");
+    }
+}
+
+/// A wait for another task of the program does not hold the clock of an order, though a
+/// runtime's future is what is waited for: where both ends of a pipe are the tasks', also
+/// through what writes on a thread otherwise, and where a call of gRPC waits for its
+/// interceptors. With it held, each of these hours would pass, and no test has them.
+#[test]
+fn the_clock_of_an_order_does_not_wait_for_another_task() {
+    let tests = r#"import std.grpc
+import std.gzip
+import std.io
+import std.protobuf
+import std.time
+
+fn writes(out: io.Writer) {
+    time.sleep(time.hours(1))
+    _ = out.write("late")
+    _ = out.close()
+}
+
+test eachRead {
+    let (writer, reader) = io.pipe()
+    let job = spawn writes(writer)
+    assert(reader.readText()? == "late")
+    job.wait()
+}
+
+fn packs(out: io.Writer) {
+    writes(gzip.writer(out))
+    _ = out.close()
+}
+
+test eachReadOfWhatIsUnpacked {
+    let (writer, reader) = io.pipe()
+    let job = spawn packs(writer)
+    assert(gzip.reader(reader).readText()? == "late")
+    job.wait()
+}
+
+fn reads(from: io.Reader): String ! io.IoError {
+    time.sleep(time.hours(1))
+    from.readText()?
+}
+
+test eachWrite {
+    let (writer, reader) = io.pipe(1)
+    let job = spawn reads(reader)
+    writer.write("full")?
+    writer.write(" once")?
+    writer.close()?
+    assert(job.wait()? == "full once")
+}
+
+test eachWriteToTwo {
+    let (writer, reader) = io.pipe(1)
+    let job = spawn reads(reader)
+    let both = io.multiWriter(writer, io.discard())
+    both.write("full")?
+    both.write(" once")?
+    both.close()?
+    writer.close()?
+    assert(job.wait()? == "full once")
+}
+
+type Line = {
+    @protobuf.Field(1)
+    text: String = ""
+}
+
+// The interceptor makes no call, so nothing goes to the network.
+fn refused(): grpc.Channel ! grpc.Status {
+    grpc.connect("http://127.0.0.1:1")?.onCall(
+        (_, _) {
+            time.sleep(time.hours(1))
+            fail grpc.Status { code: grpc.Code.Unauthenticated, message: "no token" }
+        },
+    )
+}
+
+test eachCallThroughAnInterceptor {
+    assert(refused()?.unary[Line, Line]("/demo.Log/Write", Line { text: "x" }).isErr())
+}
+
+test eachStreamThroughAnInterceptor {
+    let upload = refused()?.clientStream[Line, Line]("/demo.Log/Write")
+    assert(upload.finish().isErr())
+}
+"#;
+    let dir = project("every-order-tasks", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "all:20"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("6 passed"), "{stdout}{stderr}");
+}
+
+/// A limit that comes before what another task does, where the wait is for a future of
+/// the runtime's, is an order that is tried, as at a channel: each of these tests fails
+/// in it alone.
+#[test]
+fn a_limit_before_another_task_is_an_order_at_a_pipe_too() {
+    let tests = r#"import std.grpc
+import std.io
+import std.protobuf
+import std.time
+
+const Long: time.Duration = time.minutes(10)
+
+fn answers(out: io.Writer) {
+    _ = out.write("answer\n")
+    _ = out.close()
+}
+
+test aRead {
+    let (writer, reader) = io.pipe()
+    let job = spawn answers(writer)
+    let got = within Long { reader.readLine()? }
+    job.wait()
+    assert(got.isOk(), "the limit came first")
+}
+
+fn reads(from: io.Reader) {
+    _ = from.readText()
+}
+
+test aWrite {
+    let (writer, reader) = io.pipe(1)
+    writer.write("full")?
+    let job = spawn reads(reader)
+    let got = within Long { writer.write(" once")? }
+    writer.close()?
+    job.wait()
+    assert(got.isOk(), "the limit came first")
+}
+
+type Line = {
+    @protobuf.Field(1)
+    text: String = ""
+}
+
+test aCallThroughAnInterceptor {
+    let link =
+        grpc.connect("http://127.0.0.1:1")?.onCall(
+            (_, _) {
+                fail grpc.Status { code: grpc.Code.Unauthenticated, message: "no token" }
+            },
+        )
+    let got =
+        within Long {
+            let upload = link.clientStream[Line, Line]("/demo.Log/Write")
+            upload.finish().isErr()
+        }
+    assert(got.isOk(), "the limit came first")
+}
+"#;
+    let dir = project("every-order-limits", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "all"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("0 passed; 3 failed"), "{stdout}{stderr}");
+    assert_eq!(stdout.matches("panic[P0007]: assertion-failed: the limit came first").count(), 3, "{stdout}{stderr}");
 }
 
 /// A `select` that finds a value and one that comes before it are two orders,

@@ -261,19 +261,21 @@ pub fn known_before(
     ended(child, program)
 }
 
-/// A new pseudo-terminal of 100 columns and 30 rows: its two ends.
+/// A new pseudo-terminal of 100 columns and 30 rows: its two ends, which no program that
+/// another test starts has a copy of, as it is closed once nobody has the first.
 pub fn pseudo_terminal() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
     use std::os::fd::{AsRawFd, FromRawFd};
     static NAMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     unsafe {
-        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        let how = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+        let master = libc::open(c"/dev/ptmx".as_ptr(), how);
         assert!(master >= 0 && libc::grantpt(master) == 0 && libc::unlockpt(master) == 0);
         let master = std::os::fd::OwnedFd::from_raw_fd(master);
         let name = {
             let _naming = NAMING.lock().unwrap();
             std::ffi::CStr::from_ptr(libc::ptsname(master.as_raw_fd())).to_owned()
         };
-        let slave = libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+        let slave = libc::open(name.as_ptr(), how);
         assert!(slave >= 0);
         let size = libc::winsize { ws_row: 30, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0 };
         libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size);

@@ -1587,7 +1587,10 @@ pub extern "C" fn tondo_rt_http_accept(server: *mut NativeObject) -> *mut Native
     let Some(life) = server.life.clone() else { return closed() };
     // Cancelled while it started the last one's task, it takes no other, as a
     // busy server always has a client at the door, and would never end.
-    let accepted = super::io::bring(async {
+    // Waiting for who comes, it holds no order's clock: who asks waits for the answer,
+    // and that does. One that stops ends what it has, and who stops it waits for that.
+    let stops = || *life.phase.borrow() != Phase::Serving;
+    let accepted = super::io::bring_held(stops, async {
         let (mut phase, mut open) = (life.phase.subscribe(), life.open.subscribe());
         loop {
             let now = *phase.borrow_and_update();
@@ -1662,7 +1665,8 @@ pub extern "C" fn tondo_rt_http_connection_next(connection: *mut NativeObject) -
     let Some(Connection(exchange)) = native::get::<Connection>(connection) else {
         return native::new(Request::closed());
     };
-    let next = super::io::bring(std::future::poll_fn(|context| exchange.poll_next(context)));
+    // As `tondo_rt_http_accept`: the client may ask no more.
+    let next = super::io::bring_held(|| false, std::future::poll_fn(|context| exchange.poll_next(context)));
     if next.is_none() && super::panics::unwinds() {
         return std::ptr::null_mut();
     }
@@ -2279,7 +2283,7 @@ pub unsafe extern "C" fn tondo_rt_http_respond_stream(
 ) {
     use futures_util::StreamExt;
     unsafe { super::tasks::tondo_rt_handle_retain(input as *mut u8) };
-    let frames = stream_of(Source(input)).map(|chunk| chunk.map(Frame::data));
+    let frames = stream_of(Source::new(input)).map(|chunk| chunk.map(Frame::data));
     request(object).send(response(
         status,
         texts(headers),
@@ -2333,7 +2337,7 @@ pub unsafe extern "C" fn tondo_rt_http_respond_trailed(
         return unsafe { tondo_rt_http_respond_stream(object, status, headers, input) };
     };
     unsafe { super::tasks::tondo_rt_handle_retain(input as *mut u8) };
-    let frames = stream_of(Source(input)).map(|chunk| chunk.map(Frame::data));
+    let frames = stream_of(Source::new(input)).map(|chunk| chunk.map(Frame::data));
     let last = futures_util::stream::once(async move {
         let mut map = hyper::HeaderMap::new();
         for (name, value) in lock(&trailers.0).iter() {

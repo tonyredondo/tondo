@@ -23450,6 +23450,75 @@ gives the turn back then and orders are lost; and to answer as busy at once, whi
 program with one retry would fail on in every order.
 
 
+## The clock of an order waits for the machine
+
+Decision 574. In an order of `tondo test --schedules all` time went to the next timer once
+no task could run, also where one waited for an answer of the network. A handler that
+sleeps five seconds answered a client whose limit is 500 ms, which measured five seconds
+and took the answer, as that limit runs on the machine's clock; and a `within` of 30
+seconds around a request that is answered at once ended at its limit in the first order.
+No execution on the clock does either. Of the 119 tests of the examples, four failed so.
+
+While a task waits for what only the machine can give, the clock of the order does not
+jump. It passes as the machine's does, for every task, and a timer comes when it is due.
+Another task can still run between binding a socket and listening on it, or between
+sending a signal and its arrival. The order keeps that choice even while the clock is held.
+
+- **It is asked of the wait and not of the limit.** The limit may be another task's than
+  the one that waits, as with a `within` over the answer of a task that asks. To make each
+  limit of the network a timer of the order would mend the first fault and not the second.
+- **The task that waits moves the count by itself** (`holds_clock`), before it gives the
+  turn away and once it has it again, and never the thread that ends its wait. Whether time
+  goes to the next timer is a choice, and the choices of an order would depend on which of
+  two threads came first. The count goes down as a task runs, after which the worker looks
+  at the clock, so nobody is owed a wake.
+- **What holds it is a wait that the machine ends**, and every wait of the runtime was
+  gone over for which it is. The machine's: the network, with a request, its answer and
+  its body, a message of gRPC or the end of a call, a WebSocket, a name looked up; a
+  process, its end and its pipes; a file, standard input and the terminal; the work of a
+  library of C, as an image's or a query's; a read or a write with a time limit of its own,
+  which the machine's clock measures; a wait for a signal of the program's own channel; and
+  a call of C, until it returns or while it is not calling back.
+- **What another task ends does not hold it**, also where it is waited for through the
+  host's futures: a channel, a lock, a job, as ever; a call of gRPC that waits for its
+  interceptors, and a server's reply that waits for its method to send the first message or
+  end; and an `io.pipe` whose two ends the tasks have. What writes to such a pipe on a
+  thread of the pool, as `gzip.writer` and `io.multiWriter`, runs on its task in an order,
+  as it does in a recording, so that the wait is the task's too.
+- **A pipe may be waited for either way**, and holds the clock only while something outside
+  of the tasks has an end of it: a child, or the body of a request or of a reply, from when
+  it is given. An end given as a task waits makes that wait hold it from then on. One given
+  back leaves the wait as it is until it ends, as a thread of the host's gives it back.
+  A wait that begins after that return does not inherit the hold. The pipe counts
+  returns of the last outside end so it knows which waits saw one.
+- **A read under a deadline names the pipe again when it reads.** Checking for
+  cancellation can give the writer a turn between the call and the read. Even if
+  the bytes are there by then, the order in which the deadline came first matters.
+- **A wait that goes through the machine is the machine's**, though a task is behind it: a
+  request whose handler sleeps, or whose body a task writes later. Nothing in the runtime
+  says how far the answer is, and what the test measures there is the limit of the one who
+  asks.
+- **A server that waits for who comes does not hold it.** With a server up, no test of a
+  program that has one would skip a sleep again, and nobody is waiting: who asks is, and
+  holds it. One that stops does. The limits of the server's own for a slow client are
+  passed over by a jump ([pending](pending.md)).
+- **The wait of SQLite for a lock of the program's does not hold it**, as decision 570
+  has it: another task has the lock, and time goes on for it.
+- **A file's lock that another task has** is waited for in the system, on the task's thread,
+  and in an order that wait never ended, with the clock held or not
+  ([pending](pending.md)). It counts as the machine's until it can end.
+- **A limit may still come before another task has begun to wait**, as one more order: a
+  timeout before another task's answer is an order like any other. A change of `fs.watch`
+  and a key of `cli.Terminal` come through a task of the library, so the same is true of
+  them, and that task holds the clock while it lives.
+- **A test with such a wait takes the time that it takes**, also for a sleep of another task
+  beside it. One without them takes none, as before.
+
+Refused:
+
+- **To choose among the timers as before and take the machine's time only when one of them
+  is near.** Nothing says which limit is around which wait.
+
 ## What `tondo` writes for a while is in a directory of its process alone
 
 The plan of a test, its snapshots, coverage and profiles, what a `derive` or a
@@ -24738,3 +24807,94 @@ handlers once, finishes the recording, flushes C's streams and calls
 `_exit` with the requested status. This skips any remaining handlers of C,
 including on older musl linked statically. A different thread still waits
 for the first to finish. An ordinary exit still runs C's handlers.
+
+## The keys end with the terminal
+
+A program with `cli.Terminal` may go on once its terminal is closed, as one that handles
+SIGHUP. Its input is then ready for good and has nothing to read, so the task that waits
+for the keys asked again without end: 1.17 to 1.61 s of processor in 2 s.
+
+- **The channel of `terminal.keys()` closes when the terminal is gone**, as it does when it
+  is given back, and that of every level with it. A `for` over the keys ends, which is how
+  a program that reads them learns of it. The keys pressed before are given first.
+- **A question says what it says when the input has ended**, open as the terminal goes or
+  asked afterwards: `cli.ask` and `cli.confirm` give their default, `cli.choose` the first,
+  `cli.chooseMany` the `chosen` it was given, and `cli.secret` an empty text. What was under
+  the mark, or marked or typed so far, nobody confirmed.
+- **`cli.Terminal()` fails afterwards** with "the program's input is not a terminal", and
+  `release()` returns.
+- **Only what the system says of the terminal's other end tells that it is gone.** It may
+  refuse to tell when a key comes, as macOS's `kqueue` and `poll` do of `/dev/tty`, which
+  is the input of a script that came by a pipe. The input is then looked at each tenth of
+  a second with `select`, and is gone when it is ready and a read of it gives nothing, or
+  fails with the terminal answering no more, as it does there once the shell that led the
+  session has ended too.
+- **`cli.secret` reads nothing where what is typed would show**, and says so: whether the
+  echo is off is asked after setting it, as the system may refuse that. `cli.choose` and
+  `cli.chooseMany` ask by number there. An empty secret is what it gives of an input that
+  has ended, and the function has no error to give.
+
+Refused: to wait for keys that never come, which leaves a program that does nothing else
+there for good, with nothing to say why.
+
+## A pipe knows who outside of the program's tasks has an end of it
+
+What a task waits for at an `io.pipe` depends on who has its other end: another task, as at
+a channel, or something outside of the program's tasks, as a child that reads its input
+from the pipe. Nothing in the runtime could tell the two apart.
+
+A stream now says which pipes it is over, its own or those of the streams under it, as
+`gzip.reader` has, and a pipe counts who outside has an end, and which tasks wait for it.
+
+- **An end counts from when it is given**, and not from when it is first used: a request's
+  body counts from when `http.Body.stream` makes it. Whoever judges a wait by it errs only
+  to the side of the host.
+- **Those that are given one** are the body of a request, of a reply and of a form's part,
+  the input and the output of a child, the close of a stream that a poll or a collection
+  let go of, which others make, and what cancels a call of gRPC whose client went. A copy
+  to a file or to a connection is made by the task, whose waits there are the host's.
+- Whoever has an end wakes the tasks before it gives it back.
+
+Every stream is one word larger, and one that is kept once it closed keeps its pipe, whose
+bytes that nobody read go as its reader closes.
+
+## A pipe that only tasks have is waited for as a channel is
+
+A task that waited for an `io.pipe` counted as one that waits for the host, as at a
+socket, so a program whose every task waited, one of them there, hung in place of
+`P0013`: a read, a write into a full pipe, a copy, or one of these in a job.
+
+Now such a wait is the host's only while something outside of the program's tasks has an
+end of the pipe, or of a stream over it. An end that is given as a task waits makes that
+wait the host's, and when the last one comes back the program looks for a deadlock again.
+
+As an end counts from when it is given, a deadlock beside a body that is never sent hangs,
+as before. The other way, a program that was about to send it would be told of a deadlock
+that it has not, which is far worse. What writes to a pipe on a thread of the I/O pool, as
+`gzip.writer` and `io.multiWriter` do, still counts as the host's.
+
+A wait for a pipe no longer starts the runtime of the network, which it does not need:
+its threads may call the program as far as a look for a deadlock knows, so none was told.
+
+`a_pipe_that_only_tasks_have_is_told_in_a_deadlock` and `io_pipe_given.to` hold it.
+
+## A timer can wake the other end of a pipe
+
+In `testing.withVirtualTime`, a reader of an empty pipe can wait for a task
+that sleeps before writing. Likewise a writer of a full pipe can wait for a
+task that sleeps before reading. Both used to hold the virtual clock still,
+so the timer could never wake the task that would let the other one run.
+
+The pipe now holds the virtual clock only while a task of that clock waits
+and someone outside the program's tasks has an end (testing 7.9). Giving an
+end away can start the hold after a wait began. Returning the last such end
+or cancelling the last wait of that clock lifts it. A detached task that
+outlives its clock cannot lift a hold on the next one.
+
+A task can also write through `gzip.writer`, `zstd.writer` or
+`io.multiWriter`. The thread doing that work keeps the clock still until
+it actually waits for the pipe or for a turn at another writer over it.
+It takes the hold back when woken, before the task that made room can
+sleep again. Waiting for the thread to run could let the clock skip a
+timer or report a deadlock. Outside virtual time the pool still counts
+as host work for deadlock detection.

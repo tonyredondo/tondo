@@ -422,7 +422,7 @@ pub(super) fn follows(object: usize) {
 }
 
 /// Whether a deadline may end the waits of the running task.
-fn in_time() -> bool {
+pub(crate) fn in_time() -> bool {
     unsafe { current().as_ref() }.is_some_and(|task| !task.withins.is_empty())
 }
 
@@ -516,11 +516,66 @@ pub(crate) fn ahead() -> u64 {
     AHEAD.load(Ordering::Relaxed)
 }
 
+/// How many tasks wait for what only the machine can give, in a run given its
+/// choices, whose clock does not jump meanwhile. Each moves it by itself, never the
+/// thread that ends its wait: whether time passes is a choice, and the choices of an
+/// order are not to depend on which of two threads came first. As it goes down a task
+/// runs, after which the worker looks at the clock, so no wake is owed for it.
+static HELD: AtomicUsize = AtomicUsize::new(0);
+
+/// While it lasts, a task waits for what only the machine can give: the network, a
+/// process, a call of C.
+pub(crate) struct ClockHeld(bool);
+
+impl Drop for ClockHeld {
+    fn drop(&mut self) {
+        if self.0 {
+            HELD.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The running task is to wait for the machine, until it lets go of this; not where
+/// `really` says that it is no such wait.
+pub(crate) fn holds_clock(really: impl FnOnce() -> bool) -> ClockHeld {
+    let held = script().is_some() && really();
+    if held {
+        HELD.fetch_add(1, Ordering::SeqCst);
+    }
+    ClockHeld(held)
+}
+
+/// `holds_clock` for the call of C that this thread makes or goes on with, before it
+/// gives the turn away, until `c_is_back`: said once for each, as a call back lets go
+/// of it while the program's code runs.
+pub(super) fn c_goes_on() {
+    std::mem::forget(holds_clock(|| !kept().clock_held.replace(true)));
+}
+
+/// C returned, or calls back: with the turn, as who has it may look at the clock.
+pub(super) fn c_is_back() {
+    drop(ClockHeld(kept().clock_held.replace(false)));
+}
+
+/// Whether time passes as on the machine, as a task waits for it.
+fn is_held() -> bool {
+    HELD.load(Ordering::SeqCst) != 0
+}
+
 /// In a run given its choices nothing waits for the clock: time goes to the
 /// next timer once no task can run, and sooner is one more choice, so that a
 /// timeout that comes before an answer is an order like any other. When the
-/// task to run next cannot, it waits for that.
+/// task to run next cannot, it waits for that. While a task waits for the machine
+/// time does neither, or a limit would come before an answer that is on its way,
+/// and one that the machine's clock measures after what it is to end: the timers
+/// that are due come, and no other.
 pub(super) fn time_passes(queue: &mut Queue) {
+    if is_held() {
+        while timers::waited(queue) && queue.timers.peek().is_some_and(|timer| timer.at <= clock_now()) {
+            timers::fire(queue, clock_wakes());
+        }
+        return;
+    }
     if !timers::waited(queue) {
         return;
     }
@@ -588,8 +643,8 @@ pub(crate) fn may_lose_update() {
 /// while exploring orders: a socket bound and not yet listening, or a signal
 /// sent to the program and not yet arrived. By the seed, the window lasts:
 /// a pause of a few milliseconds, or, given its choices, the clock moved to
-/// the next timer, as one more choice; and the other tasks run first. So a
-/// window of microseconds is as wide as a task that polls needs, and the
+/// the next timer, as one more choice, unless it is held; and the other tasks run
+/// first. So a window of microseconds is as wide as a task that polls needs, and the
 /// seed that shows it shows it again (testing 8.10).
 pub(crate) fn window() {
     let Some(seed) = exploring().filter(|_| !runs_alone()) else { return };
@@ -601,6 +656,7 @@ pub(crate) fn window() {
         return;
     }
     match script() {
+        Some(_) if is_held() => {} // Other tasks may run, but their timers have to wait.
         Some(_) => {
             let mut queue = queue();
             if timers::waited(&mut queue) {
@@ -793,6 +849,33 @@ mod tests {
     use super::{FAIR, Fairness, Script, Trace, identity};
     use std::collections::VecDeque;
     use std::sync::atomic::AtomicU64;
+
+    /// A window may give another task a turn even when a wait for the machine
+    /// keeps the clock from jumping to the next timer.
+    #[test]
+    fn a_window_still_offers_a_turn_while_the_clock_is_held() {
+        let path = "tasks::orders::tests::a_window_still_offers_a_turn_while_the_clock_is_held";
+        if !crate::passes_alone(path, None) {
+            return;
+        }
+        // In the child before it starts a worker, choose the long window twice.
+        unsafe { std::env::set_var("TONDO_RT_ORDER", "1.1") };
+        unsafe extern "C" fn main() -> i32 {
+            let made = || super::script().unwrap().lock().unwrap().made;
+            let wait = super::Wait::new();
+            let held = super::holds_clock(|| true);
+            assert!(super::add_timer(super::Duration::from_secs(3600), wait.clone(), 0));
+            let before = made();
+            super::window();
+            assert!(made() > before, "the window offered no choice");
+            assert_eq!(super::ahead(), 0, "the held clock jumped");
+            drop(held);
+            super::window();
+            assert_eq!(wait.index(), 0, "the free clock did not reach the timer");
+            0
+        }
+        assert_eq!(super::run_main(main), 0);
+    }
 
     /// A new file of the test's, which goes with its last user.
     fn file(name: &str) -> (std::path::PathBuf, std::fs::File) {

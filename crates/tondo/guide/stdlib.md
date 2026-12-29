@@ -403,11 +403,15 @@ fn main() {
   mark with the arrows, and `chooseMany` marks each with Space;
   `search: true` filters them by what is typed, as fzf does; from a pipe
   each question reads a line, `1,3` for several, so a script can answer it.
+  If the terminal cannot hide what you type, `cli.secret` warns you and
+  returns `""` without reading. It also returns `""` at the end of input.
 
 A program that draws the screen itself takes the terminal: keys as they are
 pressed, not shown, and the terminal given back as it was when the value
 ends, through a panic too, and while Ctrl-Z suspends the program. The
 questions work the same while it is held: nothing to switch or restore.
+The channel from `Terminal.keys()` closes when you release the terminal
+or when the terminal disconnects, even while a question is open.
 
 ```tondo
 import std.cli

@@ -238,6 +238,7 @@ pub(crate) fn comes_back() {
 /// code too: who works in its place may stop the world, as a collection does,
 /// before it does what this waits for.
 pub(crate) fn beside_the_turn<R>(work: impl FnOnce() -> R) -> R {
+    let _held = holds_clock(|| true);
     if !is_mine() {
         return out_of_tondo(work);
     }

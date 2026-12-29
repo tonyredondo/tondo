@@ -1,0 +1,68 @@
+// What waits for a pipe whose other end something outside of the program has waits for
+// that, and is no deadlock: the input and the output of a child, also through gzip, and
+// the bodies of a request and of its reply. So does a copy of a pipe to a file, which
+// the task makes itself.
+import std.console
+import std.fs
+import std.gzip
+import std.http
+import std.io
+import std.process
+
+fn gives(to: io.Writer, text: String): !io.IoError {
+    for char in text.chars() {
+        to.write("{char}")?
+    }
+    to.close()?
+}
+
+// The child begins to read, and to write, once every task has waited for a while.
+fn late(input: io.Reader, output: io.Writer): process.Process ! process.ProcessError {
+    let child = process.command("sh", "-c", "sleep 0.3; cat")
+    child.stdin(process.Input.Reader(input)).stdout(process.Output.Writer(output)).start()
+}
+
+fn main(): !(io.IoError | process.ProcessError | http.HttpError | fs.FsError) {
+    // `main` alone waits, to write and then to read.
+    let (to, from) = io.pipe(1)
+    let (out, back) = io.pipe(1)
+    let child = late(from, out)?
+    gives(to, "through a child\n")?
+    // expect-stdout: through a child
+    console.println(back.readLine()? ?? "none")
+    child.wait()?
+
+    let (packed, unpacked) = io.pipe(1)
+    let (again, text) = io.pipe(1)
+    let other = late(gzip.reader(unpacked), again)?
+    for byte in gzip.compress("through gzip\n".bytes()) {
+        packed.writeBytes([byte])?
+    }
+    packed.close()?
+    // expect-stdout: through gzip
+    console.println(text.readLine()? ?? "none")
+    other.wait()?
+
+    var app = http.App()
+    app.post("/echo", request => http.Reply.stream(request.body()))
+    let server = app.start()?
+    let (body, sent) = io.pipe(1)
+    let writes = spawn gives(body, "through a server")
+    let reply = http.post("{server.url()}/echo", body: http.Body.stream(sent))?
+    // expect-stdout: through a server
+    console.println(reply.text()?)
+    writes.wait()?
+    server.stop()
+
+    let path = fs.createTemporaryFile()?
+    let file = fs.open(path, fs.OpenMode.Write)?
+    let (start, end) = io.pipe(1)
+    let copied = spawn gives(start, "to a file")
+    // expect-stdout: 9 bytes
+    console.println("{io.copy(end, file.writer())?} bytes")
+    copied.wait()?
+    file.close()?
+    // expect-stdout: to a file
+    console.println(fs.readText(path)?)
+    fs.remove(path)?
+}

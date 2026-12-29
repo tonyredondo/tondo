@@ -16,7 +16,8 @@ const LIMIT: usize = DEADLINE - 1;
 
 /// Waits for `wait`, which no cancel ends, and says whether it was fired before
 /// its limit came. It is work on the host while it lasts, for who asks whether
-/// the program stands still, and for a virtual clock.
+/// the program stands still, and for a virtual clock. It holds no order's clock
+/// (`holds_clock`), as another task has the lock.
 pub(crate) fn blocks_until(wait: &Arc<Wait>, at: Instant) -> bool {
     HOST_WORK.fetch_add(1, Ordering::SeqCst);
     let clock = crate::clock::host_begins();

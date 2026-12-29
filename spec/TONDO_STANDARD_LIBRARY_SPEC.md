@@ -6486,7 +6486,8 @@ pub fn secret(question: String): String
   con una flecha es la flecha. Mientras una pregunta de este módulo pregunta,
   las teclas son suyas, y `keys()` no da ninguna hasta que termina; lo
   tecleado antes de que pregunte puede no llegar a ella. El canal se cierra
-  cuando se devuelve la terminal.
+  cuando se devuelve la terminal o cuando esta se desconecta, en todos los
+  niveles que la hayan tomado.
 - `table`, `progress`, `Live` y las preguntas escriben en la salida de
   `console`, y leen de su entrada. `progress` dibuja una barra, o un spinner
   sin `total`, que `advance` avanza, `say` cambia de texto y `finish`
@@ -6496,9 +6497,10 @@ pub fn secret(question: String): String
   `chooseMany`, los índices elegidos, en orden, con los de `chosen` marcados
   al empezar: fuera de una terminal los muestra con `*` y lee los números en
   una línea, `1,3` o `1 3`, y una línea vacía o el fin de la entrada deja
-  `chosen`; `secret` lee sin eco cuando la entrada es una terminal. Fuera de una terminal las
-  preguntas se escriben igual y leen una línea, así que un script puede
-  contestarlas. Cada una, según dónde corre:
+  `chosen`. En una terminal, `secret` lee sin eco. Si no puede ocultar lo que
+  se teclea, avisa y devuelve un texto vacío sin leer nada. Fuera de una
+  terminal las preguntas se escriben igual y leen una línea, así que un
+  script puede contestarlas. Cada una, según dónde corre:
 
 | | sin terminal (una tubería, CI) | con una, sin tomar | con un `cli.Terminal` tomado | al cambiar el tamaño |
 |---|---|---|---|---|
