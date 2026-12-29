@@ -46,6 +46,13 @@ fn silent(server: http.Server): !net.NetError {
     console.println("closed after {said.length()} bytes")
 }
 
+/// A connection that says nothing, while the four requests are as silent.
+fn between(server: http.Server, silence: Silence): !net.NetError {
+    _ = silence.begun.wait()
+    silent(server)?
+    _ = silence.over.wait()
+}
+
 fn echo(asked: Line): Line ! grpc.Status {
     asked
 }
@@ -108,7 +115,7 @@ fn main(): !(net.NetError | http.HttpError | grpc.Status) {
         grpc.Method { name: "Lines", handler: call => twoLines(call, silence)? },
     ]
     app.grpc(grpc.Service { name: "demo.Log", methods })
-    let limits = http.ServerLimits.Default with { headTimeout: time.seconds(1) }
+    let limits = http.ServerLimits.Default with { headTimeout: time.seconds(3) }
     let server = app.start(limits: limits)?
     let url = server.url()
 
@@ -119,17 +126,19 @@ fn main(): !(net.NetError | http.HttpError | grpc.Status) {
         silent(server)?
     }
 
-    let reply = spawn late(url)
-    let page = spawn events(url)
-    let socket = spawn talks(server.address())
-    let stream = spawn lines(link)
-    _ = silence.begun.wait()
-    silent(server)?
-    _ = silence.over.wait()
-    console.println(reply.wait()?)
-    console.println(page.wait()?)
-    console.println(socket.wait()?)
-    console.println(stream.wait()?)
+    // Together, as they wait for one another: one that fails cancels the rest, and the
+    // program ends with its error.
+    let (reply, page, socket, stream, _) =
+        (
+            spawn late(url),
+            spawn events(url),
+            spawn talks(server.address()),
+            spawn lines(link),
+            spawn between(server, silence),
+        ).waitOrCancel()?
+    for said in [reply, page, socket, stream] {
+        console.println(said)
+    }
     server.stop()
 }
 
