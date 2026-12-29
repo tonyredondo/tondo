@@ -24690,8 +24690,8 @@ resident memory with room for 4,096 objects.
 
 What a garbage cell holds is let go of where it is, not moved out first. Each garbage cell
 has one count more meanwhile, so none is freed while another's values go. What a thread
-keeps for the next task or group, as a block or a spare group, it keeps where there is
-memory for its list, and gives back otherwise.
+keeps for the next task or group, as a block or a spare group, it keeps out of a
+collection, or where it has a list with room or memory for more, and gives back otherwise.
 
 Two things still ask the heap. The streams that the garbage held are put in a list to be
 closed on other threads, as a close may wait. And a run in a given order sorts the cells

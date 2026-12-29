@@ -1300,6 +1300,20 @@ mod tests {
         }
     }
 
+    /// The collector's thread keeps no block nor group for a next that it never makes:
+    /// what it would keep them in asks for memory that nothing can refuse it.
+    #[test]
+    fn the_collectors_thread_keeps_nothing_of_what_it_lets_go() {
+        let path = "cycles::tests::the_collectors_thread_keeps_nothing_of_what_it_lets_go";
+        if crate::passes_alone(path, Some("it all went")) {
+            BY_ANOTHER.store(true, Ordering::SeqCst);
+            assert_eq!(crate::tasks::run_main(collects_refused), 0);
+        }
+    }
+
+    /// Whether the collection below runs on a thread of its own, with memory.
+    static BY_ANOTHER: AtomicBool = AtomicBool::new(false);
+
     /// The cell that the result of the task below refers to.
     static RESULT: AtomicUsize = AtomicUsize::new(0);
 
@@ -1418,8 +1432,17 @@ mod tests {
                 crate::sync::tondo_rt_sync_release(hub);
             }
         }
-        crate::tasks::pause_here(crate::trace::frame_pointer());
-        let freed = crate::meta::asked::with_none(|| collect_then(Some(crate::tasks::go_on_here), &mut visitor));
+        let freed = if BY_ANOTHER.load(Ordering::SeqCst) {
+            let collects = || {
+                let freed = collect_then(None, &mut visitor);
+                assert!(kept_if_made().is_none() && !keeps_groups(), "it keeps what it let go of");
+                freed
+            };
+            out_of_tondo(|| std::thread::scope(|scope| scope.spawn(collects).join().unwrap()))
+        } else {
+            pause_here(crate::trace::frame_pointer());
+            crate::meta::asked::with_none(|| collect_then(Some(go_on_here), &mut visitor))
+        };
         let let_go = LET_GO.each_ref().map(|count| count.load(Ordering::SeqCst));
         assert_eq!((freed, let_go), (Some(2 * KINDS.len() + 1), [4 * KINDS.len() - 6, KINDS.len()]));
         assert!(registry().cells.is_empty());

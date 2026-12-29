@@ -229,8 +229,7 @@ thread_local! {
     static SPARE_BLOCKS: Cell<*mut Vec<*mut Spawned>> = const { Cell::new(std::ptr::null_mut()) };
 }
 
-/// This thread's spare blocks; none where there is no memory for their vector, as in a
-/// collection for a shortage.
+/// This thread's spare blocks; none where it has kept none and collects.
 fn spare_blocks() -> Option<&'static mut Vec<*mut Spawned>> {
     let mut blocks = SPARE_BLOCKS.with(Cell::get);
     if blocks.is_null() {
@@ -243,21 +242,16 @@ fn spare_blocks() -> Option<&'static mut Vec<*mut Spawned>> {
 /// Makes this thread's vector of spare blocks, with the room a first push
 /// would give it, which grows as the thread keeps more; none under the
 /// heap's check, which a block's stale use is to fault for. Apart, as it is
-/// once a thread.
+/// once a thread; but none while it collects, which may be for a shortage of memory,
+/// on a thread that starts no tasks.
 #[cold]
 #[inline(never)]
 fn first_spare_blocks() -> *mut Vec<*mut Spawned> {
-    let room = if crate::heap::checked::on() { 0 } else { FIRST_SPARE_BLOCKS };
-    let mut spare = Vec::new();
-    if spare.try_reserve_exact(room).is_err() {
+    if cycles::collecting_here() {
         return std::ptr::null_mut();
     }
-    let blocks: *mut Vec<*mut Spawned> =
-        unsafe { std::alloc::alloc(std::alloc::Layout::new::<Vec<*mut Spawned>>()) }.cast();
-    if blocks.is_null() {
-        return blocks;
-    }
-    unsafe { blocks.write(spare) };
+    let room = if crate::heap::checked::on() { 0 } else { FIRST_SPARE_BLOCKS };
+    let blocks = Box::into_raw(Box::new(Vec::with_capacity(room)));
     kept().blocks.set(blocks);
     SPARE_BLOCKS.with(|cell| cell.set(blocks));
     blocks

@@ -156,14 +156,20 @@ fn keep_group(group: Box<GroupObject>) {
 #[inline(never)]
 #[allow(clippy::vec_box)]
 fn first_spare_group(spare: &mut Vec<Box<GroupObject>>, group: Box<GroupObject>) {
-    // Nor where there is no memory for it, as in a collection for a shortage.
-    if !crate::heap::checked::on() && spare.try_reserve_exact(SPARE_GROUPS_KEPT).is_ok() {
+    if !crate::heap::checked::on() {
+        spare.reserve_exact(SPARE_GROUPS_KEPT);
         spare.push(group);
     }
 }
 
 /// How many groups a thread keeps, and the most entries a kept one has room for.
 const SPARE_GROUPS_KEPT: usize = 8;
+
+/// Whether this thread has a list for them.
+#[cfg(test)]
+pub(crate) fn keeps_groups() -> bool {
+    SPARE_GROUPS.with(|spare| spare.borrow().capacity() > 0)
+}
 const KEPT_ENTRIES: usize = 1024;
 
 /// `group.add(job)`: the group takes over the join's reference, which the
@@ -463,7 +469,8 @@ pub unsafe extern "C" fn tondo_rt_group_release(group: *mut GroupObject) {
         LIVE_OBJECTS.gone_at(group as usize, std::mem::size_of::<GroupObject>());
         let mut group = Box::from_raw(group);
         group.entries.clear();
-        if group.entries.capacity() <= KEPT_ENTRIES {
+        // A collection may be there for a shortage, and its thread makes no groups.
+        if !collecting && group.entries.capacity() <= KEPT_ENTRIES {
             keep_group(group);
         }
     }
