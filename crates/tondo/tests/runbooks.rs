@@ -101,6 +101,8 @@ fn step(agent: &mut Agent, dir: &Path, topic: &str, call: &str, expected: &[&str
         call.replace("<session>", &known.session).replace("<pid>", &known.pid).replace("<dump>", &first_dump(dir));
     let call = call.replace("<signature>", &known.signature);
     let (tool, arguments) = call.split_once(' ').unwrap_or((&call, "{}"));
+    // Its one answer has what the program wrote so far, which on a busy machine is nothing.
+    assert!(tool != "run_start" || expected.is_empty(), "{topic}: ask by `run_output` for {expected:?}");
     let arguments: Value = serde_json::from_str(arguments).unwrap_or_else(|e| panic!("{topic}: {call}: {e}"));
     let until = Instant::now() + Duration::from_secs(120);
     let mut seen = if tool == "run_output" { known.started.clone() } else { String::new() };

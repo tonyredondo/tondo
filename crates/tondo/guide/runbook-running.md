@@ -30,6 +30,7 @@ fn main() {
 
 ```mcp
 run_start {"path": "mailer.to", "wait": 2}
+run_output {"session": "<session>", "wait": 2}
 => sending
 ```
 
