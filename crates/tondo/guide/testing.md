@@ -189,6 +189,10 @@ suite api {
   give them a short one. An order is not the same twice where that time runs out,
   where a connection shares its cache (`cache=shared`) or attaches a database in
   memory, nor where the lock is another program's.
+  When a local transaction could also explain another program's lock,
+  SQLite checks again every 100 ms. With `--schedules all` it does so only
+  while the worker would otherwise wait. If a task stays ready, it can take
+  the whole timeout to notice that the other program released the lock.
 - A test that starts tasks, itself or through what it calls, and passes
   without reaching outside the program, `tondo test` runs again in every order
   of its tasks that differs, up to 200 orders or 2 seconds: a lost update

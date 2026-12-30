@@ -23419,10 +23419,15 @@ and their commands fail again. A plain run looks once at whether this applies.
   thread of the host, while the other tasks go on, with the same limit. A reader here can
   have the file open in WAL mode while another process has the write lock.
   That process cannot tell the runtime when it releases the lock. Even
-  when a local transaction could explain the wait, the busy handler tries
-  again after at most 100 ms of machine time, SQLite's longest pause.
-  A local statement can still wake it earlier. Each retry keeps the original
-  deadline and the last try at the busy timeout. A hard link
+  when a local transaction could explain the wait, the busy handler checks
+  again after 100 ms of machine time, SQLite's longest pause. A local
+  statement can wake it earlier. Each retry keeps the original deadline
+  and the last try at the busy timeout.
+  With `--schedules all`, a retry while another task can run would give
+  a slow machine more choices than a fast one. The worker checks for the
+  final timeout first, lets the order's clock take its turn, then checks
+  for a retry only if no task can run. A task that stays runnable can thus
+  delay discovery of an external release until the busy timeout. A hard link
   counts as another file. A connection with `PRAGMA locking_mode = EXCLUSIVE` keeps the
   lock with no transaction, so the wait for it is real, as before.
 - **A connection whose cache others share stays on the host's threads**, as before,

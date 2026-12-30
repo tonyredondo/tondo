@@ -179,7 +179,7 @@ pub(super) fn waits(runs: &Runs, tries: usize, interruptible: bool) -> Option<bo
         // Retry at SQLite's longest pause, keeping the original limit.
         let pause = Duration::from_millis(PAUSES[PAUSES.len() - 1]);
         let retry = until.min(Instant::now() + pause);
-        let fired = crate::tasks::blocks_until(&wait, retry, interruptible);
+        let fired = crate::tasks::blocks_until(&wait, until, retry, interruptible);
         if fired != Some(true) {
             locked(&WAITING).retain(|each| !Arc::ptr_eq(each, &wait));
             fired?;

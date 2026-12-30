@@ -337,10 +337,21 @@ fn work_loop(main: bool, until: Option<&Until>, seeks: Option<usize>) -> Option<
                         continue;
                     }
                 }
-                patience::come(&mut queue);
                 match script() {
-                    Some(_) => time_passes(&mut queue),
-                    None => _ = fire_timers(&mut queue),
+                    Some(_) => {
+                        // Only the final timeout can add a choice to an order.
+                        // A retry for an external lock waits until no task
+                        // can run, even after the clock has had its turn.
+                        patience::come(&mut queue, false);
+                        time_passes(&mut queue);
+                        if queue.runnable.is_empty() {
+                            patience::come(&mut queue, true);
+                        }
+                    }
+                    None => {
+                        patience::come(&mut queue, true);
+                        _ = fire_timers(&mut queue);
+                    }
                 }
                 // What the look above gives may have come since: a timer woke
                 // a task below C, or a thread came back from C at the turn of

@@ -731,7 +731,7 @@ fn with_pauses<R: Send + 'static>(
     );
     while wait.block_fully() != 0 {
         let until = runs.numbers().until.take().expect("SQLite waits for a lock");
-        if crate::tasks::blocks_until(&Wait::new(), until, true).is_none() || crate::tasks::stops() {
+        if crate::tasks::blocks_until(&Wait::new(), until, until, true).is_none() || crate::tasks::stops() {
             runs.gave_up.store(true, Ordering::Relaxed);
         }
         wait = Wait::new();
