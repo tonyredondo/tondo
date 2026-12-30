@@ -2876,6 +2876,18 @@ fn released(told: io.Writer) {
     _ = told.writeLine("go")
 }
 
+fn heldByAnotherProcess(at: String): process.Process {
+    let holds = env.get("HOLDS") ?? panic("no program")
+    let other =
+        process.command(holds, "{at}/o.db")
+            .stdin(process.Input.Pipe)
+            .stdout(process.Output.Pipe)
+            .start() ??
+            panic("it does not start")
+    assert((other.stdout().readLine() ?? panic("nothing")) == "held")
+    other
+}
+
 /// Another process has the file, and lets go of it when a task here says so,
 /// while this program is in a transaction of another file.
 test theLockOfAnotherProcess {
@@ -2886,14 +2898,7 @@ test theLockOfAnotherProcess {
     }
     let (one, idle, apart) = (opened(at)?, opened(at)?, opened(far)?)
     assert(count(idle)? == 0)
-    let holds = env.get("HOLDS") ?? panic("no program")
-    let other =
-        process.command(holds, "{at}/o.db")
-            .stdin(process.Input.Pipe)
-            .stdout(process.Output.Pipe)
-            .start() ??
-            panic("it does not start")
-    assert((other.stdout().readLine() ?? panic("nothing")) == "held")
+    let other = heldByAnotherProcess(at)
     let told = other.stdin()
     apart.transaction(
         (tx): !sql.SqlError {
@@ -2906,6 +2911,33 @@ test theLockOfAnotherProcess {
     )?
     assert(count(one)? == 1)
     _ = other.wait()
+}
+
+/// A local WAL reader has the file open but the writer is another
+/// process. No statement here ends to announce that it let go.
+test aReaderBesideAnotherProcess {
+    let at = newDir()
+    defer { _ = fs.remove(at, recursive: true) }
+    let one = opened(at, wal: true)?
+    let reader = opened(at, wal: true)?
+    let other = heldByAnotherProcess(at)
+    let told = other.stdin()
+    reader.transaction(
+        (tx): !sql.SqlError {
+            assert(tx.queryOne[Int]("SELECT count(*) FROM t")? == 0)
+            let goes = spawn releaseSoon(told)
+            let added = within time.seconds(3) { _ = adds(one, 1) }
+            goes.wait()
+            assert(added.isOk())
+        },
+    )?
+    _ = other.wait()
+    assert(count(one)? == 1)
+}
+
+fn releaseSoon(told: io.Writer) {
+    time.sleep(time.milliseconds(50))
+    released(told)
 }
 "#;
 
@@ -2983,5 +3015,6 @@ fn sqlite_has_the_same_orders_twice() {
         // Of these the orders are not the same twice: what waits is the machine's.
         scope.spawn(|| all("aCache", "all:6"));
         scope.spawn(|| all("theLockOfAnotherProcess", "all:6"));
+        scope.spawn(|| tondo(&["test", "--filter", "aReaderBesideAnotherProcess", "--schedules", "3", "--seed", "1"]));
     });
 }

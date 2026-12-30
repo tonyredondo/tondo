@@ -1,8 +1,8 @@
 //! SQLite in an order of the tasks (testing 8.10), where one thread runs the
 //! program. A statement runs there, as a step of its task, and where it waits
 //! for a lock that another connection of the program may have, the task gives
-//! way until a run ends. So the order is the same twice, as nothing of it
-//! depends on when a thread of the host ends.
+//! way. The end of a run wakes it. A lock may also belong to another
+//! process, so it checks again on the machine's clock as well.
 //!
 //! Two waits are still the machine's: for a lock that no transaction of the
 //! program explains, as another process's, and those of a connection whose
@@ -10,7 +10,7 @@
 //! of that cache while it waits, and a task that took the turn could wait for it
 //! with the only thread there is.
 
-use super::Runs;
+use super::{PAUSES, Runs};
 use crate::tasks::Wait;
 use rusqlite::ffi;
 use std::ffi::{CStr, c_char};
@@ -174,13 +174,20 @@ pub(super) fn waits(runs: &Runs, tries: usize, interruptible: bool) -> Option<bo
     let wait = Wait::new();
     locked(&WAITING).push(wait.clone());
     if !shares && locked(&HERE).iter().any(|&other| other != db && other.holds_one_of(db)) {
-        // Only `tasks/patience.rs` says that the limit came, and not a look at the
-        // clock here. One more try is left.
-        let fired = crate::tasks::blocks_until(&wait, until, interruptible);
+        // A reader here can have the same file open as a writer in
+        // another process. Nothing wakes us when that writer lets go.
+        // Retry at SQLite's longest pause, keeping the original limit.
+        let pause = Duration::from_millis(PAUSES[PAUSES.len() - 1]);
+        let retry = until.min(Instant::now() + pause);
+        let fired = crate::tasks::blocks_until(&wait, retry, interruptible);
         if fired != Some(true) {
             locked(&WAITING).retain(|each| !Arc::ptr_eq(each, &wait));
             fired?;
-            locked(&runs.patience_here).until = None;
+            // At the limit one last try remains, even if the worker
+            // came back late from a shorter pause.
+            if retry == until || Instant::now() >= until {
+                locked(&runs.patience_here).until = None;
+            }
         }
     } else {
         locked(&WAITING).retain(|each| !Arc::ptr_eq(each, &wait));

@@ -23416,9 +23416,13 @@ and their commands fail again. A plain run looks once at whether this applies.
   tells of each connection which files it has open, attached ones too, and in which of
   them a transaction or a read is open. If none of the others has one in a file of
   this connection, the lock is another process's and the wait is in real time, on a
-  thread of the host, while the other tasks go on, with the same limit. If a task has the
-  file open in a transaction or a read too, the statement may wait up to its whole limit
-  for a lock that the other process has freed already ([pending](pending.md)). A hard link
+  thread of the host, while the other tasks go on, with the same limit. A reader here can
+  have the file open in WAL mode while another process has the write lock.
+  That process cannot tell the runtime when it releases the lock. Even
+  when a local transaction could explain the wait, the busy handler tries
+  again after at most 100 ms of machine time, SQLite's longest pause.
+  A local statement can still wake it earlier. Each retry keeps the original
+  deadline and the last try at the busy timeout. A hard link
   counts as another file. A connection with `PRAGMA locking_mode = EXCLUSIVE` keeps the
   lock with no transaction, so the wait for it is real, as before.
 - **A connection whose cache others share stays on the host's threads**, as before,
