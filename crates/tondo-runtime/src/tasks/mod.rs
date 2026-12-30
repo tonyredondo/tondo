@@ -1045,7 +1045,7 @@ fn new_task(
     };
     unsafe { (*task).shard = native.map_or(((task as usize >> 6) % SHARDS) as u8, |(_, shard)| shard) };
     register(task, detached);
-    super::clock::woke(task);
+    super::clock::started(unsafe { (*task).clock });
     task
 }
 

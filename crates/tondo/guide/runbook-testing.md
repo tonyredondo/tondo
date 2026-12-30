@@ -288,6 +288,10 @@ test {"bench": true, "bench_time": 1}
 - **Time**: code that sleeps or waits for a timeout is tested in
   `testing.withVirtualTime`, where time moves when the test says, not by
   sleeping. A test never sleeps to wait for a task: it waits for it.
+  Several tasks may call `clock.settle()` or `clock.advance(duration)`
+  together. Each advance waits for its own target. Closing the clock ends
+  pending calls. A detached task then has the time left on its own
+  `within`, measured by the host.
 - **Coverage** after the tests are written, to find what none runs: an
   error path, a branch. A line no test runs is a question, not a target:
   test it, or ask why it is there.

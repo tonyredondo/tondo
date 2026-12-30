@@ -3876,6 +3876,119 @@ test waitsForAnotherWriter {
     assert_eq!(stdout.matches("at 3600s of virtual time").count(), 4, "{stdout}");
 }
 
+/// Only the cancelled call gives up its place. The other callers run at
+/// their own targets, or resume when the closure ends (testing 7.9).
+#[test]
+fn the_virtual_clock_keeps_each_call_and_each_remaining_deadline() {
+    let tests = r#"
+import std.testing
+import std.time
+
+test simultaneousSettles {
+    testing.withVirtualTime(
+        (clock) {
+            let settle = () => clock.settle()
+            let first = spawn settle()
+            let second = spawn settle()
+            first.wait()
+            second.wait()
+        },
+    )
+}
+
+test simultaneousAdvances {
+    testing.withVirtualTime(
+        (clock) {
+            let start = time.now()
+            let move = (seconds: Int) {
+                clock.advance(time.seconds(seconds))
+                assert(start.elapsed() == time.seconds(seconds))
+            }
+            let far = spawn move(7)
+            let near = spawn move(3)
+            let same = spawn move(3)
+            clock.settle()
+            assert(start.elapsed() == time.seconds(0))
+            near.wait()
+            same.wait()
+            far.wait()
+        },
+    )
+}
+
+test remainingAfterVirtualTime {
+    let host = time.now()
+    let (go, ready) = channel[Bool](1)
+    let (report, received) = channel[Int](1)
+    testing.withVirtualTime(
+        (clock) {
+            let check = () => match within time.seconds(3600) {
+                _ = ready.receive()
+                let left = time.remaining() ?? panic("missing deadline")
+                left.nanoseconds()
+            } {
+                ok(left) => report.send(left)
+                err(_) => report.send(0)
+            }
+            spawn detached check()
+            clock.advance(time.seconds(3540))
+        },
+    )
+    go.send(true)
+    let left = received.receive() ?? panic("missing report")
+    let limit = time.seconds(60).nanoseconds()
+    // An order may advance the host clock by the whole minute before
+    // the send. It cannot consume that minute before the domain ends.
+    assert(left >= 0 and left <= limit)
+    assert(left + host.elapsed().nanoseconds() >= limit)
+}
+
+test cancelOneAdvance {
+    testing.withVirtualTime(
+        (clock) {
+            let start = time.now()
+            let short = () {
+                let result = within time.seconds(1) { clock.advance(time.seconds(7)) }
+                assert(result.isErr())
+                assert(start.elapsed() == time.seconds(1))
+            }
+            let job = spawn short()
+            clock.advance(time.seconds(3))
+            assert(start.elapsed() == time.seconds(3))
+            job.wait()
+        },
+    )
+}
+
+test closingTheClockEndsEveryAdvance {
+    let (done, ended) = channel[Bool](2)
+    testing.withVirtualTime(
+        (clock) {
+            for seconds in [7, 9] {
+                let copy = done.copy()
+                let move = () {
+                    clock.advance(time.seconds(seconds))
+                    copy.send(true)
+                }
+                spawn detached move()
+            }
+            let start = time.now()
+            clock.settle()
+            assert(start.elapsed() == time.seconds(0))
+        },
+    )
+    assert(ended.receive() ?? false)
+    assert(ended.receive() ?? false)
+}
+"#;
+    let dir = project("virtual-clock-callers", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--timeout", "10", "--show-output"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("settled 2 times"), "{stdout}");
+    assert!(stdout.contains("at 7s of virtual time, moved 0 times by itself and 3 by advance"), "{stdout}");
+    assert!(stdout.contains("at 3s of virtual time, moved 0 times by itself and 1 by advance"), "{stdout}");
+}
+
 #[test]
 fn runs_on_a_virtual_clock() {
     let tests = "\

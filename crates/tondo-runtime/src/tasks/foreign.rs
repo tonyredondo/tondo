@@ -1086,7 +1086,7 @@ unsafe fn run_here(inner: crate::compiled::Run, frame: *mut u8, kept: &Kept) {
         unregister(task);
         (*task).mark = 0;
         std::ptr::drop_in_place(task);
-        crate::clock::stopped(clock);
+        crate::clock::finished(clock);
     }
     kept.calling.store(false, Ordering::Release);
     // What it printed waits for the last worker to stop, and all may have:

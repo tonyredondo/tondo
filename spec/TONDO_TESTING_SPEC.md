@@ -1240,9 +1240,13 @@ test requestTimesOut {
 }
 ~~~
 
-Toda tarea creada dentro de la closure se espera a más tardar al terminar su
-bloque (11.11 de la especificación del lenguaje), así que ninguna sobrevive a la
-closure. El cierre recibe un `VirtualTime`, que puede copiarse pero solo
+Las tareas creadas dentro de la closure se esperan a más tardar al terminar
+su bloque, salvo las que se sueltan (11.11 de la especificación del lenguaje).
+Una tarea suelta que sigue viva al cerrar el dominio pasa al reloj del host.
+Conserva el tiempo restante de sus propias esperas y de los plazos que abrió
+con `within`. Desde el cierre se descuenta el tiempo del host, incluso si
+empieza otro dominio. Esto no le da el plazo de la tarea que la lanzó.
+El cierre recibe un `VirtualTime`, que puede copiarse pero solo
 mueve el reloj mientras su closure se ejecuta; fuera de ella no hace nada. La
 closure devuelve `Unit`, puede ser fallible y propaga su unión de
 error al body o fase exterior sin envolverla. Pánico, skip, cancelación y cleanup
@@ -1291,12 +1295,18 @@ Cuando la task raíz de la closure está esperando en `settle` o suspendida de
 forma durable y todas las demás tasks vivas están terminadas o duraderamente
 bloqueadas, el scheduler aplica exactamente una de estas acciones:
 
-1. Si existe una llamada activa a `settle`, la completa sin mover el reloj.
-2. En otro caso, si existe al menos un timer pendiente, avanza al deadline
-   menor, despierta todos los timers de ese instante en su orden normativo y
-   continúa ejecutando.
+1. Si hay llamadas a `settle`, las completa todas sin mover el reloj.
+2. En otro caso, avanza al primero de los deadlines de los timers y los
+   objetivos de las llamadas a `advance`. Despierta los timers de ese instante
+   en su orden normativo. Cuando las tareas vuelven a quedar en reposo en ese
+   instante, completa las llamadas que hayan alcanzado su objetivo.
 3. Si no existe un evento interno capaz de progresar, produce `P2003`
    `test-virtual-time-deadlock`.
+
+Varias tareas pueden llamar a `settle` y `advance` a la vez. Cada llamada
+conserva su propia espera y, en su caso, su objetivo. Cancelar una de ellas
+retira solo esa espera. Al cerrar el dominio terminan todas las llamadas
+pendientes sin avanzar más el reloj, aunque no hayan alcanzado su objetivo.
 
 Por ello un `wait()` ordinario puede atravesar horas de backoff virtual sin
 consumirlas en tiempo real. El reloj nunca avanza automáticamente mientras haya

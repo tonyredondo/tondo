@@ -790,7 +790,7 @@ pub(super) fn run(task: *mut Task) {
                 std::ptr::drop_in_place(task);
                 let_go(join);
             }
-            crate::clock::stopped(clock);
+            crate::clock::finished(clock);
             if was_main {
                 MAIN_DONE.store(true, Ordering::SeqCst);
                 wake_every_sleeper(queue());

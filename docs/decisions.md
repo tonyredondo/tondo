@@ -19806,6 +19806,16 @@ Real time does not pass there, however long a task computes.
 - What the end of the program leaves to a cleanup inside a `within` is real
   time, as the program waits for it by the host's clock.
 
+A detached task may outlive the closure. Its deadlines keep their original
+coordinates. The clock records its final instant and the host instant at
+closure exit until the last such task or its descendants finish. This keeps
+the remaining duration whether the virtual clock ran ahead or stood still.
+
+Several tasks can wait on the same virtual clock. Each keeps its own wait
+and target. At rest, settle calls finish first. A timer at the target of an
+advance runs before that advance returns. Cancelling one caller leaves
+the others waiting, and closing the domain releases them all.
+
 ## A union's member is found by its type once the types are known
 
 A value goes into a union, and a pattern takes it out, by the type of the

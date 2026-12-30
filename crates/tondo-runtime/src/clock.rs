@@ -48,6 +48,10 @@ impl Ord for Timer {
 
 struct Domain {
     number: u32,
+    /// The caller resumes its own clock after the closure.
+    previous: u32,
+    /// Children still alive, whether running or parked.
+    children: usize,
     now: u64,
     /// Where its zero lies among the instants of the host's clock, which
     /// deadlines are kept as.
@@ -58,9 +62,8 @@ struct Domain {
     active: usize,
     /// Waits of its tasks on the host, which the domain cannot bring.
     external: usize,
-    /// The closure's task waiting in `settle`, or in `advance` with its
-    /// target.
-    waiter: Option<(Arc<Wait>, Option<u64>)>,
+    /// Calls in registration order. Only an advance has a target.
+    waiters: Vec<(Arc<Wait>, Option<u64>)>,
     /// Set while one thread moves the domain on.
     driving: bool,
     automatic: u64,
@@ -68,11 +71,32 @@ struct Domain {
     settles: u64,
 }
 
-static DOMAIN: Mutex<Option<Domain>> = Mutex::new(None);
+/// Only the origin of a deadline's time scale survives the clock. A child
+/// may spawn more tasks after the closure, so keep it until the last one
+/// ends. No change to a task's size or to the host clock's fast path.
+struct Ended {
+    number: u32,
+    children: usize,
+    at: Instant,
+    host: Instant,
+}
+
+impl Ended {
+    fn instant(&self, host: Instant) -> Instant {
+        self.at + host.saturating_duration_since(self.host)
+    }
+}
+
+struct Clocks {
+    running: Option<Domain>,
+    ended: Vec<Ended>,
+}
+
+static DOMAIN: Mutex<Clocks> = Mutex::new(Clocks { running: None, ended: Vec::new() });
 /// How many domains there were, which numbers the next.
 static DOMAINS: AtomicU32 = AtomicU32::new(0);
 
-fn domain() -> std::sync::MutexGuard<'static, Option<Domain>> {
+fn domain() -> std::sync::MutexGuard<'static, Clocks> {
     DOMAIN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -82,7 +106,7 @@ fn with<R>(number: u32, run: impl FnOnce(&mut Domain) -> R) -> Option<R> {
     if number == 0 {
         return None;
     }
-    domain().as_mut().filter(|d| d.number == number).map(run)
+    domain().running.as_mut().filter(|d| d.number == number).map(run)
 }
 
 /// The number of the running task's domain, or 0.
@@ -95,11 +119,17 @@ pub(crate) fn now() -> Option<i64> {
     with(own(), |d| d.now as i64)
 }
 
-/// The instant of the domain with that number as one of the host's clock, for
-/// the deadlines of the `within`s of its tasks, which its clock alone moves;
-/// none when the task's clock is the host's.
+/// Deadlines stay in their original coordinates. After the closure they
+/// count host time from the final instant, even during a later domain.
 pub(crate) fn instant(number: u32) -> Option<Instant> {
-    with(number, |d| d.zero + Duration::from_nanos(d.now))
+    if number == 0 {
+        return None;
+    }
+    let clocks = domain();
+    if let Some(d) = clocks.running.as_ref().filter(|d| d.number == number) {
+        return Some(d.zero + Duration::from_nanos(d.now));
+    }
+    clocks.ended.iter().find(|d| d.number == number).map(|d| d.instant(super::tasks::clock_now()))
 }
 
 /// Sets a timer on the domain's clock; false when the task's clock is the
@@ -113,7 +143,40 @@ pub(crate) fn add_timer(nanos: u64, wait: &Arc<Wait>, index: usize) -> bool {
     set.is_some()
 }
 
-/// A task of the domain started, or woke.
+/// A newly registered task inherits its parent's deadline clock.
+pub(crate) fn started(number: u32) {
+    if number == 0 {
+        return;
+    }
+    let mut clocks = domain();
+    if let Some(d) = clocks.running.as_mut().filter(|d| d.number == number) {
+        d.children += 1;
+        d.active += 1;
+    } else if let Some(d) = clocks.ended.iter_mut().find(|d| d.number == number) {
+        d.children += 1;
+    }
+}
+
+/// A task leaves its clock for good, as distinct from parking.
+pub(crate) fn finished(number: u32) {
+    if number == 0 {
+        return;
+    }
+    let mut clocks = domain();
+    if let Some(d) = clocks.running.as_mut().filter(|d| d.number == number) {
+        d.children -= 1;
+        d.active -= 1;
+        drop(clocks);
+        drive(number);
+    } else if let Some(i) = clocks.ended.iter().position(|d| d.number == number) {
+        clocks.ended[i].children -= 1;
+        if clocks.ended[i].children == 0 {
+            clocks.ended.swap_remove(i);
+        }
+    }
+}
+
+/// A task of the domain woke.
 pub(crate) fn woke(task: *mut Task) {
     with(unsafe { (*task).clock }, |d| d.active += 1);
 }
@@ -126,7 +189,7 @@ pub(crate) fn woke(task: *mut Task) {
 pub(crate) fn wakes(tells: impl FnOnce() -> Option<u32>) -> bool {
     let mut domain = domain();
     let Some(number) = tells() else { return false };
-    if let Some(d) = domain.as_mut().filter(|d| d.number == number) {
+    if let Some(d) = domain.running.as_mut().filter(|d| d.number == number) {
         d.active += 1;
     }
     true
@@ -191,45 +254,52 @@ fn drive(number: u32) {
         let mut wake: Vec<Claim> = Vec::new();
         {
             let mut guard = domain();
-            let Some(d) = guard.as_mut().filter(|d| d.number == number) else { return };
+            let Some(d) = guard.running.as_mut().filter(|d| d.number == number) else { return };
             if d.active > 0 || d.external > 0 || d.driving {
                 return;
             }
             d.driving = true;
             let next = d.timers.peek().map(|t| t.at);
-            match d.waiter.take() {
-                // `settle` ends where the clock is.
-                Some((wait, None)) => {
-                    d.settles += 1;
-                    wake.extend(wait.claim(0));
+            // Every settle observes this instant. Otherwise visit a timer
+            // before completing advances at the same instant, so that the
+            // tasks it wakes run to rest before the callers return.
+            let target = d.waiters.iter().filter_map(|(_, target)| *target).min();
+            let settles = d.waiters.iter().any(|(_, target)| target.is_none());
+            if let Some(at) = next.filter(|&at| !settles && target.is_none_or(|t| at <= t)) {
+                if target.is_none() {
+                    d.automatic += 1;
                 }
-                // `advance` visits each deadline up to its target.
-                Some((wait, Some(target))) if next.is_none_or(|at| at > target) => {
-                    d.now = target;
-                    d.explicit += 1;
-                    wake.extend(wait.claim(0));
+                d.now = at;
+                while d.timers.peek().is_some_and(|t| t.at == at) {
+                    let timer = d.timers.pop().unwrap();
+                    wake.extend(timer.wait.claim(timer.index));
                 }
-                waiter => {
-                    let Some(at) = next else {
-                        drop(guard);
-                        deadlock();
-                        return;
-                    };
-                    if waiter.is_none() {
-                        d.automatic += 1;
-                    }
-                    d.waiter = waiter;
+            } else if settles || target.is_some() {
+                let due = if settles { None } else { target };
+                if let Some(at) = due {
                     d.now = at;
-                    while d.timers.peek().is_some_and(|t| t.at == at) {
-                        let timer = d.timers.pop().unwrap();
-                        wake.extend(timer.wait.claim(timer.index));
-                    }
                 }
+                d.waiters.retain(|(wait, target)| {
+                    if *target != due {
+                        return true;
+                    }
+                    wake.extend(wait.claim(0));
+                    false
+                });
+                if settles {
+                    d.settles += wake.len() as u64;
+                } else {
+                    d.explicit += wake.len() as u64;
+                }
+            } else {
+                drop(guard);
+                deadlock();
+                return;
             }
         }
         deliver_all(wake);
         let mut guard = domain();
-        let Some(d) = guard.as_mut().filter(|d| d.number == number) else { return };
+        let Some(d) = guard.running.as_mut().filter(|d| d.number == number) else { return };
         d.driving = false;
         if d.active > 0 || d.external > 0 {
             return;
@@ -266,24 +336,27 @@ pub extern "C" fn tondo_rt_clock_begin(location: *const super::Str) -> *mut Cloc
     // A task it starts keeps its deadline as the time since `base`, and one of
     // this clock may lie next to its zero, however late it is set.
     super::contexts::base();
-    let zero = super::tasks::clock_now();
+    let previous = own();
+    let zero = super::tasks::deadline_now(previous);
     let number;
     {
         let mut guard = domain();
-        if guard.is_some() {
+        if guard.running.is_some() {
             drop(guard);
             fail(2004, "a virtual clock is already running; one closure of `withVirtualTime` at a time", location);
         }
         number = DOMAINS.fetch_add(1, Ordering::Relaxed) + 1;
-        *guard = Some(Domain {
+        guard.running = Some(Domain {
             number,
+            previous,
+            children: 0,
             now: 0,
             zero,
             timers: BinaryHeap::new(),
             sequence: 0,
             active: 1,
             external: 0,
-            waiter: None,
+            waiters: Vec::new(),
             driving: false,
             automatic: 0,
             explicit: 0,
@@ -303,16 +376,25 @@ pub extern "C" fn tondo_rt_clock_begin(location: *const super::Str) -> *mut Cloc
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_clock_end() {
     let task = current();
-    if !task.is_null() {
-        unsafe { (*task).clock = 0 };
-    }
-    let ended = domain().take();
-    if let Some(d) = ended {
+    let mut clocks = domain();
+    if let Some(d) = clocks.running.take() {
+        if !task.is_null() {
+            unsafe { (*task).clock = d.previous };
+        }
+        if d.children != 0 {
+            clocks.ended.push(Ended {
+                number: d.number,
+                children: d.children,
+                at: d.zero + Duration::from_nanos(d.now),
+                host: super::tasks::clock_now(),
+            });
+        }
+        drop(clocks);
         super::testing::virtual_time(d.now, d.automatic, d.explicit, d.settles);
         for timer in d.timers.into_sorted_vec().into_iter().rev() {
             super::tasks::goes_on(Duration::from_nanos(timer.at.saturating_sub(d.now)), timer.wait, timer.index);
         }
-        deliver_all(d.waiter.and_then(|(wait, _)| wait.claim(0)));
+        deliver_all(d.waiters.iter().filter_map(|(wait, _)| wait.claim(0)));
     }
 }
 
@@ -349,10 +431,29 @@ pub unsafe extern "C" fn tondo_rt_clock_advance(clock: *mut ClockObject, nanos: 
 
 fn wait_for(number: u32, target: Option<u64>) {
     let wait = Wait::new();
-    if with(number, |d| d.waiter = Some((wait.clone(), target))).is_none() {
+    if with(number, |d| d.waiters.push((wait.clone(), target))).is_none() {
         return;
     }
     if wait.block() == CANCELLED {
-        with(number, |d| d.waiter = None);
+        with(number, |d| d.waiters.retain(|(other, _)| !Arc::ptr_eq(other, &wait)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_host_time_after_the_clock_ends_counts_against_the_remaining_limit() {
+        let zero = Instant::now();
+        for (elapsed, advanced) in [(700, 0), (0, 3_599_000)] {
+            let at = zero + Duration::from_millis(advanced);
+            let host = zero + Duration::from_millis(elapsed);
+            let ended = Ended { number: 1, children: 1, at, host };
+            let limit = at + Duration::from_millis(500);
+            assert_eq!(limit - ended.instant(host), Duration::from_millis(500));
+            assert_eq!(limit - ended.instant(host + Duration::from_millis(200)), Duration::from_millis(300));
+            assert_eq!(ended.instant(host + Duration::from_millis(500)), limit);
+        }
     }
 }
