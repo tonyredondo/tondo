@@ -6,6 +6,7 @@
 use super::native::{self, NativeObject};
 use super::{ArrayHeader, Str};
 use crate::array_items;
+use crate::tasks::Wait;
 use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::hooks::{Action, AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
@@ -55,7 +56,7 @@ struct Runs {
     /// tasks (`orders`).
     here: AtomicPtr<rusqlite::ffi::sqlite3>,
     patience_here: Mutex<orders::Patience>,
-    /// Whether the run waited for a lock.
+    /// Whether SQLite last asked for a lock where the task could stop.
     #[cfg(test)]
     waiting: AtomicBool,
 }
@@ -88,6 +89,12 @@ struct Numbers {
     on: i64,
     /// The last one asked to stop, which may not have started.
     asked: i64,
+    /// Only the opening of a transaction can give up a boundary's lock wait.
+    boundary: bool,
+    opening: bool,
+    /// A task waiting for the whole run, except for its pauses for a lock.
+    waiter: Option<Arc<Wait>>,
+    until: Option<Instant>,
 }
 
 impl Runs {
@@ -95,9 +102,11 @@ impl Runs {
         self.numbers.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn starts(&self, number: i64) {
+    fn starts(&self, number: i64, boundary: bool, waiter: Option<Arc<Wait>>) {
         let mut numbers = self.numbers();
         numbers.on = number;
+        numbers.boundary = boundary;
+        numbers.waiter = waiter;
         self.stopped.store(numbers.asked == number, Ordering::Relaxed);
         self.gave_up.store(false, Ordering::Relaxed);
         #[cfg(test)]
@@ -120,20 +129,46 @@ impl Runs {
     /// What SQLite calls after each of the `tries` of a lock that another
     /// connection has: waits, and says whether to try again.
     fn waits(&self, tries: usize) -> bool {
-        if self.is_here() {
-            return orders::waits(self, tries);
+        let here = self.is_here();
+        let mut numbers = self.numbers();
+        let interruptible = numbers.on != 0 && (!numbers.boundary || numbers.opening);
+        #[cfg(test)]
+        self.waiting.store(interruptible, Ordering::Relaxed);
+        if here {
+            drop(numbers);
+            let again = orders::waits(self, tries, interruptible && !crate::tasks::cleans_whole());
+            if again.is_none() {
+                self.gave_up.store(true, Ordering::Relaxed);
+            }
+            return again.unwrap_or(false);
         }
         let pause = self.pause(tries);
         if pause.is_zero() {
             return false;
         }
-        // Nothing stops a run there, and a recording has the call.
+        // A host thread cannot consult the task. Give it the turn for
+        // just this pause and wait for its answer before trying the lock.
+        if interruptible && let Some(wait) = numbers.waiter.take() {
+            numbers.until = Some(Instant::now() + pause);
+            drop(numbers);
+            Wait::fire(wait, 1);
+            drop(self.asked.wait_while(self.numbers(), |n| n.waiter.is_none()).unwrap_or_else(|e| e.into_inner()));
+            return !self.gave_up.load(Ordering::Relaxed);
+        }
+        drop(numbers);
         if crate::replay::on() {
-            std::thread::sleep(pause);
+            // A shared cache may be locked. Keep the only thread here.
+            let stopped = || interruptible && !crate::tasks::cleans_whole() && crate::tasks::stops();
+            let cut = stopped() || {
+                std::thread::sleep(pause);
+                stopped()
+            };
+            if cut {
+                self.gave_up.store(true, Ordering::Relaxed);
+                return false;
+            }
             return true;
         }
-        #[cfg(test)]
-        self.waiting.store(true, Ordering::Relaxed);
         let going = |_: &mut Numbers| !self.stopped.load(Ordering::Relaxed);
         drop(self.asked.wait_timeout_while(self.numbers(), pause, going));
         let stopped = self.stopped.load(Ordering::Relaxed);
@@ -141,15 +176,20 @@ impl Runs {
         !stopped
     }
 
-    fn ends(&self) {
-        self.numbers().on = 0;
+    fn ends(&self) -> (bool, Option<Arc<Wait>>) {
+        let mut numbers = self.numbers();
+        numbers.on = 0;
+        numbers.opening = false;
         self.stopped.store(false, Ordering::Relaxed);
+        (self.gave_up.swap(false, Ordering::Relaxed), numbers.waiter.take())
     }
 
     /// Fails as a statement that SQLite interrupts does.
     fn go_on(&self) -> rusqlite::Result<()> {
         use rusqlite::ffi::{Error, SQLITE_INTERRUPT};
-        match self.stopped.load(Ordering::Relaxed) {
+        // SQLite can finish a write in memory after giving up a lock
+        // to spill pages. Do not start the next statement in its text.
+        match self.stopped.load(Ordering::Relaxed) || self.gave_up.load(Ordering::Relaxed) {
             true => Err(rusqlite::Error::SqliteFailure(Error::new(SQLITE_INTERRUPT), None)),
             false => Ok(()),
         }
@@ -203,6 +243,7 @@ impl Write {
 
 #[derive(Default)]
 struct Evidence {
+    opening: bool,
     write: Write,
     last: Option<i64>,
 }
@@ -226,6 +267,9 @@ impl Evidence {
         use AuthAction::{Delete, Insert, Update};
         let database = context.database_name.unwrap_or_default();
         match context.action {
+            AuthAction::Transaction { operation: rusqlite::hooks::TransactionOperation::Begin } => {
+                self.opening = true;
+            }
             Insert { table_name } if context.accessor.is_some() => {
                 // A trigger can insert into the same table. Its update
                 // hook gives no depth, so the id would be ambiguous.
@@ -299,7 +343,6 @@ impl Connection {
         let read = Arc::clone(&runs);
         let stops = move || read.stopped.load(Ordering::Relaxed) && !read.gave_up.load(Ordering::Relaxed);
         db.progress_handler(STEPS, Some(stops))?;
-        waits(&mut db, &runs)?;
         db.set_prepared_statement_cache_capacity(CACHE);
         let evidence = Evident::default();
         let prepared = evidence.clone();
@@ -322,7 +365,7 @@ impl Connection {
             }
         }))?;
         let db = reading::Shared::new(db);
-        Ok(Self {
+        let connection = Self {
             db,
             read: Default::default(),
             round: 1,
@@ -332,19 +375,40 @@ impl Connection {
             answer: (0, None),
             ended: Default::default(),
             runs,
-        })
+        };
+        connection.waits()?;
+        Ok(connection)
     }
 
-    /// Waits for a lock as long as the program set in the text that ended, by
-    /// our wait again, which a stop ends.
-    fn keep_waits(&mut self) -> rusqlite::Result<()> {
+    /// A PRAGMA replaces the handler even in the middle of a batch. Restore
+    /// it before preparing the next statement. rusqlite's busy_handler needs
+    /// a mutable borrow, while Batch keeps a shared one for the whole text.
+    fn waits(&self) -> rusqlite::Result<()> {
+        use rusqlite::ffi;
+        unsafe extern "C" fn busy(data: *mut std::ffi::c_void, tries: i32) -> i32 {
+            // SAFETY: the pointer and lifetime are those of waits below.
+            let runs = unsafe { &*data.cast::<Runs>() };
+            i32::from(std::panic::catch_unwind(|| runs.waits(tries as usize)).unwrap_or(false))
+        }
+        let data = Arc::as_ptr(&self.runs).cast_mut().cast();
+        // SAFETY: the connection is idle and used exclusively here. Its
+        // callbacks run synchronously. The Arc keeps Runs at its address
+        // until after db and all its statements have been dropped.
+        let code = unsafe { ffi::sqlite3_busy_handler(self.db.idle().handle(), Some(busy), data) };
+        if code != ffi::SQLITE_OK {
+            return Err(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None));
+        }
+        Ok(())
+    }
+
+    fn keep_waits(&self) -> rusqlite::Result<()> {
         if self.db.is_open() || !self.runs.timed.swap(false, Ordering::Relaxed) {
             return Ok(());
         }
-        let db = self.db.alone_whole();
+        let db = self.db.idle();
         let set: i64 = db.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
         self.runs.patience.store(set.max(0) as u64, Ordering::Relaxed);
-        waits(db, &self.runs)
+        self.waits()
     }
 
     /// The next rows of the read that is open. SQLite cannot be left while
@@ -380,30 +444,36 @@ impl Connection {
     }
 
     fn batch(&mut self, sql: &str) -> rusqlite::Result<(u64, Option<i64>)> {
-        let db = self.db.alone();
+        self.db.close();
+        let db = self.db.idle();
         let mut batch = rusqlite::Batch::new(db, sql);
         let mut last = (0, None);
         loop {
             *self.evidence.current() = Observations::default();
             let Some(mut statement) = batch.next()? else { return Ok(last) };
             self.runs.go_on()?;
+            // Middleware can send several statements in one boundary.
+            // A later statement in the same text must run whole again.
+            let opening = self.evidence.current().latest.opening && db.is_autocommit();
+            if opening {
+                self.runs.numbers().opening = true;
+            }
             // A row from RETURNING can precede a deferred constraint error.
             // Resetting a cursor on drop would hide that error.
             let mut rows = statement.raw_query();
             while rows.next()?.is_some() {}
             drop(rows);
+            if opening {
+                self.runs.numbers().opening = false;
+            }
             if db.is_autocommit() {
                 self.ended.set(true);
             }
             last = self.evidence.current().latest.done(db);
+            drop(statement);
+            self.keep_waits()?;
         }
     }
-}
-
-/// Has `runs` wait for the locks that others have.
-fn waits(db: &mut rusqlite::Connection, runs: &Arc<Runs>) -> rusqlite::Result<()> {
-    let runs = Arc::clone(runs);
-    db.busy_handler(Some(move |tries| runs.waits(tries as usize)))
 }
 
 impl Drop for Connection {
@@ -479,8 +549,8 @@ pub extern "C" fn tondo_rt_sqlite_failure(object: *mut NativeObject, region: *mu
 /// the column names and the rows, or 1, the error kind, message, code and
 /// the constraint it names. `number` tells the run from the others of its
 /// connection, for `answer`. A cancellation, a deadline or a `recover`'s
-/// alarm interrupts it, unless it runs `whole`, and it then gives nothing
-/// once it has ended.
+/// alarm interrupts a statement. At a transaction boundary only the
+/// wait for a lock while opening can be interrupted.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_sqlite_run(
     object: *mut NativeObject,
@@ -589,15 +659,17 @@ fn on_host(
         return nothing();
     }
     let connection = lasting(connection);
-    let run = move || {
+    let run = move |waiter| {
         let mut connection = connection.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(connection) = connection.as_mut() else { return failed(CONNECTION, "the database is closed", "", "") };
+        let Some(connection) = connection.as_mut() else {
+            return (Some(failed(CONNECTION, "the database is closed", "", "")), waiter);
+        };
         connection.answer = (number, None);
-        connection.runs.starts(number);
+        connection.runs.starts(number, whole, waiter);
         connection.ended.set(false);
         let none_open = connection.db.is_autocommit();
         let done = work(connection);
-        connection.runs.ends();
+        let (cut, waiter) = connection.runs.ends();
         // If it fails, SQLite waits by itself.
         _ = connection.keep_waits();
         // A text that was stopped or failed after a BEGIN of its own leaves
@@ -607,24 +679,66 @@ fn on_host(
             _ = connection.db.alone().execute_batch("ROLLBACK");
         }
         connection.answer.1 = Some(done.is_ok());
-        done.unwrap_or_else(|mut refusal| {
+        let value = done.unwrap_or_else(|mut refusal| {
             // Of a file that an ATTACH names: the connection is as it was.
             if refusal[1] == CONNECTION && connection.reads() {
                 refusal[1] = OTHER;
             }
             refusal
-        })
+        });
+        ((!cut).then_some(value), waiter)
     };
-    let out = match whole {
-        _ if stop.runs.is_here() => Some(orders::runs(&stop.runs, run)),
-        true => Some(crate::io::host(true, run)),
-        false => crate::io::host_stopped(run, || stop.ask(number)),
+    let out = if stop.runs.is_here() {
+        orders::runs(&stop.runs, || run(None).0)
+    } else if crate::tasks::current().is_null() || crate::replay::on() || crate::tasks::cleans_whole() {
+        crate::io::host(true, || run(None).0)
+    } else if whole || crate::tasks::deterministic() {
+        with_pauses(&stop.runs, run)
+    } else {
+        crate::io::host_stopped(move || run(None).0, || stop.ask(number)).flatten()
     };
     let Some(out) = out else {
         crate::panics::start_noted();
         return nothing();
     };
     crate::arrays::byte_array_in(region, &out)
+}
+
+/// As `io::host`, but at each interruptible pause in the busy handler
+/// the thread hands back the wait. Only the pause can be cancelled. The
+/// task waits for the thread again even then, before any cleanup runs.
+fn with_pauses<R: Send + 'static>(
+    runs: &Arc<Runs>,
+    job: impl FnOnce(Option<Arc<Wait>>) -> (R, Option<Arc<Wait>>) + Send + 'static,
+) -> R {
+    crate::cycles::none_collecting("a statement of SQLite runs");
+    crate::tasks::stop_point();
+    let result = Arc::new(Mutex::new(None));
+    let mut wait = Wait::new();
+    let (slot, first) = (result.clone(), wait.clone());
+    crate::tasks::HOST_WORK.fetch_add(1, Ordering::SeqCst);
+    let clock = crate::clock::host_begins();
+    let _held = crate::tasks::holds_clock(|| true);
+    crate::io::submit(
+        Box::new(move || {
+            let (value, last) = job(Some(first));
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
+            Wait::fire(last.expect("the task waits for the statement"), 0);
+            crate::clock::host_ended(clock);
+            crate::tasks::host_work_ended();
+        }),
+        true,
+    );
+    while wait.block_fully() != 0 {
+        let until = runs.numbers().until.take().expect("SQLite waits for a lock");
+        if crate::tasks::blocks_until(&Wait::new(), until, true).is_none() || crate::tasks::stops() {
+            runs.gave_up.store(true, Ordering::Relaxed);
+        }
+        wait = Wait::new();
+        runs.numbers().waiter = Some(wait.clone());
+        runs.asked.notify_one();
+    }
+    result.lock().unwrap_or_else(|e| e.into_inner()).take().expect("the statement finished")
 }
 
 /// How a run ended, for a task stopped before it saw what the run gave: 0
@@ -1091,7 +1205,7 @@ mod tests {
     fn a_request_stops_the_run_it_names() -> rusqlite::Result<()> {
         let (mut connection, stop) = stoppable()?;
         let mut ran = |number: i64, sql: &str| {
-            connection.runs.starts(number);
+            connection.runs.starts(number, false, None);
             let done = single(&mut connection, sql, &[], false);
             connection.runs.ends();
             done.map(drop).map_err(|error| error.sqlite_error_code())
@@ -1111,6 +1225,30 @@ mod tests {
         Ok(())
     }
 
+    /// Observe the busy handler itself with no sleeping. SQLite replaces
+    /// the handler at each PRAGMA, even in the middle of a batch.
+    #[test]
+    fn only_a_lock_before_the_transaction_can_cut_a_boundary() -> rusqlite::Result<()> {
+        let path = std::env::temp_dir().join(format!("tondo-opening-{}.db", std::process::id()));
+        let holder = rusqlite::Connection::open(&path)?;
+        holder.execute_batch("CREATE TABLE t(x); BEGIN IMMEDIATE")?;
+        let mut connection = Connection::new(rusqlite::Connection::open(&path)?)?;
+        let mut boundary = |number, sql, interruptible| {
+            connection.runs.starts(number, true, None);
+            let error = connection.batch(sql).unwrap_err();
+            connection.runs.ends();
+            assert_eq!(error.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy));
+            assert_eq!(connection.runs.waiting.load(Ordering::Relaxed), interruptible, "{sql}");
+        };
+        boundary(1, "PRAGMA busy_timeout=0; /* opening */ BEGIN IMMEDIATE", true);
+        boundary(2, "BEGIN; INSERT INTO t VALUES (1)", false);
+        connection.batch("ROLLBACK; PRAGMA busy_timeout=1234; SELECT 1")?;
+        assert_eq!(connection.runs.patience.load(Ordering::Relaxed), 1234);
+        drop((connection, holder));
+        std::fs::remove_file(path).unwrap();
+        Ok(())
+    }
+
     /// A run that waits for a lock is asked to stop there, however long it may
     /// wait, and its transaction goes on.
     #[test]
@@ -1127,7 +1265,7 @@ mod tests {
         // The step at which SQLite asks whether to go on falls anywhere in a
         // statement that is kept, also as it gives up.
         for number in 1..400 {
-            connection.runs.starts(number);
+            connection.runs.starts(number, false, None);
             let done = std::thread::scope(|scope| {
                 let asks = scope.spawn(|| {
                     // Once it waits, as one that did not begin is interrupted.
@@ -1159,7 +1297,7 @@ mod tests {
         let (mut connection, stop) = stoppable()?;
         connection.batch("CREATE TABLE t(id INTEGER PRIMARY KEY)")?;
         let mut ran = |number: i64| {
-            connection.runs.starts(number);
+            connection.runs.starts(number, false, None);
             let done = single(&mut connection, "INSERT INTO t VALUES(7)", &[], false);
             connection.runs.ends();
             done
@@ -1175,13 +1313,13 @@ mod tests {
     #[test]
     fn no_run_starts_between_a_look_and_its_interrupt() -> rusqlite::Result<()> {
         let (mut connection, stop) = stoppable()?;
-        connection.runs.starts(1);
+        connection.runs.starts(1, false, None);
         let (runs, (tell, told)) = (connection.runs.clone(), std::sync::mpsc::channel());
         std::thread::scope(|scope| {
             stop.ask_with(1, || {
                 scope.spawn(move || {
                     runs.ends();
-                    runs.starts(2);
+                    runs.starts(2, false, None);
                     tell.send(()).unwrap();
                 });
                 assert!(stop.runs.numbers.try_lock().is_err(), "the run may end here");

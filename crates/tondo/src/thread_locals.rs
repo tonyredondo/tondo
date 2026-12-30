@@ -133,7 +133,7 @@ const ALLOWED_TAKEN: &[(&str, &str)] = &[
     ("tondo_runtime::io::host_cancellable<", "a job of the host pool, run by `io::serve` on a thread with no task"),
     ("tondo_runtime::io::host<", "a job of the host pool, run by `io::serve` on a thread with no task"),
     (
-        "busy_handler_callback::<tondo_runtime::sqlite::waits::",
+        "<tondo_runtime::sqlite::Connection>::waits::busy",
         "called by SQLite for a lock, which switches its task only in a recorded run or while exploring orders, which run every task on one worker: it goes on on this thread",
     ),
     (

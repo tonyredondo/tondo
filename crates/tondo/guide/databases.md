@@ -119,7 +119,8 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
   around a write that is stopped. In a `defer`, only a `within` inside it
   stops a statement. The wait for another connection's lock, of up to five
   seconds, stops too, and the transaction goes on. A write cut there may
-  have been done, as any that ends as its deadline comes.
+  have been done, as any that ends as its deadline comes. With `--schedules`,
+  when recording and on replay, only a lock wait can be interrupted.
 - In PostgreSQL and MySQL, cancelling a statement or reaching its deadline
   drops the connection, even between rows that never pause. The driver
   spends up to one extra second asking the server to stop the statement
@@ -145,8 +146,9 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
   back and fails with `ErrorKind.Other`. Write `db.transaction(...)`. A text
   with its `BEGIN` and its `COMMIT` in it runs, and is rolled back if it
   fails between them. To begin another way, as with `BEGIN IMMEDIATE` in
-  SQLite, change the text of `Operation.Begin` in a middleware. No deadline
-  stops that one while it waits for its lock, for up to five seconds. Of the other
+  SQLite, change the text of `Operation.Begin` in a middleware. A deadline or
+  cancellation can end that wait for a lock before the transaction starts.
+  A commit, a rollback and a savepoint run to completion. Of the other
   statements that `transaction` writes, a middleware may only add comments:
   another text is not sent, and the transaction is undone. MySQL with
   `autocommit` off opens a transaction at each statement, and nothing

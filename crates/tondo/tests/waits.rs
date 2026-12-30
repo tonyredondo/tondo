@@ -230,6 +230,9 @@ fn a_wait_for_another_task_accounts_for_its_interruption() {
         ("io.rs", "wait_in"),
         ("clock.rs", "wait_for"),
         ("live.rs", "wait_for_patch"),
+        // A SQLite file lock is I/O, even when a task of this program
+        // might have it. Its busy handler returns to on_host below.
+        ("tasks/patience.rs", "blocks_until"),
         ("tasks/waits.rs", "tondo_rt_sleep"),
         ("tasks/waits.rs", "block_on_task"),
         ("tasks/stops/table.rs", "today"),
@@ -247,6 +250,9 @@ fn a_wait_for_another_task_accounts_for_its_interruption() {
         ("tondo_rt_group_next", "group_block(g, GROUP_NEXT)"),
         ("tondo_rt_group_settle", "group_block(g, GROUP)"),
         ("tondo_rt_spawn", "take_places()"),
+        // The busy handler in orders::runs and with_pauses can both
+        // give up. Unwind after either, once SQLite has returned.
+        ("on_host", "with_pauses(&stop.runs, run)"),
     ];
     let mut helpers = vec!["finish", "group_block", "taken"];
     let mut checked = vec![

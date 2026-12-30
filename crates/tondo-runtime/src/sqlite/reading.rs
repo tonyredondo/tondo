@@ -55,10 +55,10 @@ impl Shared {
         &self.db
     }
 
-    /// The same, to change what the connection calls.
-    pub(super) fn alone_whole(&mut self) -> &mut Connection {
-        self.close();
-        Rc::get_mut(&mut self.db).expect("no read is open")
+    /// The connection between statements of a batch.
+    pub(super) fn idle(&self) -> &Connection {
+        assert!(!self.is_open());
+        &self.db
     }
 
     /// Whether no transaction is open, which an open read does not change.

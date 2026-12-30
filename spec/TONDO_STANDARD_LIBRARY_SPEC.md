@@ -7157,12 +7157,15 @@ Drivers:
 - SQLite está en el runtime y ejecuta en los hilos del host, con claves
   ajenas activadas y una espera de cinco segundos a un bloqueo. Una
   cancelación o un plazo que vence interrumpe la sentencia en curso, también
-  mientras espera un bloqueo, y la conexión sigue en uso. No interrumpe las
-  sentencias con las que `transaction` abre y termina una transacción o un
-  savepoint, ni la de un `defer`, que solo detiene el plazo de un `within` en
-  el que se entró durante un `defer`. En una ejecución grabada, en su
-  repetición y con `--schedules`, toda sentencia corre hasta su final. Un
-  programa que no importa `std.sql` no lo enlaza. Con `rows`, la consulta
+  mientras espera un bloqueo, y la conexión sigue en uso. De las sentencias
+  con las que `transaction` abre y termina una transacción o un savepoint,
+  solo se puede interrumpir la espera de un bloqueo al abrir la transacción,
+  antes de que esta empiece. En un `defer` solo interrumpe el plazo de un
+  `within` en el que se entró durante un `defer`. Con `--schedules`, al grabar
+  y al repetir la grabación solo se interrumpen esas esperas de bloqueo,
+  tanto de las sentencias ordinarias como de la apertura. La repetición
+  conserva el resultado de la espera grabada. Un programa que no importa
+  `std.sql` no lo enlaza. Con `rows`, la consulta
   avanza según se piden sus filas, también en esas ejecuciones, donde salir
   del bucle la detiene tras las ya pedidas.
 - PostgreSQL (protocolo 3) y MySQL (protocolo 4.1, también MariaDB) están

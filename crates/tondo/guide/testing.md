@@ -182,7 +182,9 @@ suite api {
   around the wait itself, in the task that asks: `within limit { http.get(url) }`.
 - A statement of SQLite runs in these orders as a step of its task, and one that
   waits for a lock lets go on the task whose connection has it, so an order is the
-  same twice. The time it waits at most, five seconds or what `PRAGMA busy_timeout`
+  same twice. A deadline or cancellation can end the wait, even when opening
+  a transaction with `BEGIN IMMEDIATE`. A replay gives the recorded outcome.
+  The time it waits at most, five seconds or what `PRAGMA busy_timeout`
   says, is real time: two that wait for each other take that long in every order, so
   give them a short one. An order is not the same twice where that time runs out,
   where a connection shares its cache (`cache=shared`) or attaches a database in

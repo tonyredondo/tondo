@@ -156,7 +156,7 @@ pub(super) fn lets_go() {
 
 /// `Runs::waits` of a statement that runs in place. Its limit is the machine's
 /// time since the first of its `tries`, whatever it waited for since.
-pub(super) fn waits(runs: &Runs, tries: usize) -> bool {
+pub(super) fn waits(runs: &Runs, tries: usize, interruptible: bool) -> Option<bool> {
     let db = Handle(runs.here.load(Ordering::Relaxed));
     let (until, pauses) = {
         let mut patience = locked(&runs.patience_here);
@@ -166,7 +166,7 @@ pub(super) fn waits(runs: &Runs, tries: usize) -> bool {
         }
         (patience.until, patience.pauses)
     };
-    let Some(until) = until else { return false };
+    let Some(until) = until else { return Some(false) };
     // The text that runs attached such a cache, whose lock it may hold: nobody
     // else has the turn meanwhile.
     let shares = db.shares();
@@ -176,7 +176,10 @@ pub(super) fn waits(runs: &Runs, tries: usize) -> bool {
     if !shares && locked(&HERE).iter().any(|&other| other != db && other.holds_one_of(db)) {
         // Only `tasks/patience.rs` says that the limit came, and not a look at the
         // clock here. One more try is left.
-        if !crate::tasks::blocks_until(&wait, until) {
+        let fired = crate::tasks::blocks_until(&wait, until, interruptible);
+        if fired != Some(true) {
+            locked(&WAITING).retain(|each| !Arc::ptr_eq(each, &wait));
+            fired?;
             locked(&runs.patience_here).until = None;
         }
     } else {
@@ -184,7 +187,10 @@ pub(super) fn waits(runs: &Runs, tries: usize) -> bool {
         wait.leave();
         let pause = runs.pause(pauses).min(until.saturating_duration_since(Instant::now()));
         if pause.is_zero() {
-            return false;
+            return Some(false);
+        }
+        if interruptible && crate::tasks::stops() {
+            return None;
         }
         locked(&runs.patience_here).pauses += 1;
         match shares {
@@ -194,5 +200,7 @@ pub(super) fn waits(runs: &Runs, tries: usize) -> bool {
     }
     // What it does next is a step of its own, of what is outside the program.
     crate::tasks::tondo_rt_outside();
-    true
+    // A wake grants a retry, never the lock. A deadline that passed
+    // during the last pause still comes before that retry.
+    if interruptible && crate::tasks::stops() { None } else { Some(true) }
 }

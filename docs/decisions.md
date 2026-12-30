@@ -17577,19 +17577,11 @@ not, nor does a deadline around the `defer`. The grace that such a `within`
 gives its task says which is which (11.11); a statement gives none of its own,
 so what it did leaves a program that ends no time.
 
-In an order of the tasks, as `--schedules` explores, a statement runs whole
-too. The clock of such a run is not the system's, and it went on to the
-deadline while SQLite worked, so that no statement in a `within` ended. A
-seed still gives more than one result with SQLite: the statement runs on a
-thread of the system, and when it ends is not the order's to say. One test
-gave from 29 to 56 orders with `--schedules all`. To run it in place would
-hold the only worker while it waits for another connection's lock, so that
-wait goes first, in [what is pending](pending.md).
-
-Two waits are left. The wait for another connection's lock lasts up to its five
-seconds, in [what is pending](pending.md). A recorded run, its replay and an
-explored order wait for the end of a statement as before, and one with no end
-hangs them.
+An order of the tasks, a recording and its replay still run a statement
+to completion unless it waits for a lock. A query that runs forever
+without waiting can hang them. See [SQLite runs in place in an order
+of the tasks](#sqlite-runs-in-place-in-an-order-of-the-tasks) and
+[When a lock wait can end](#when-a-lock-wait-can-end).
 
 The maintainer approved on 2026-12-23 the sentences of the library's 14.37 on
 what stops a statement and what ends a transaction in SQLite, and those of the
@@ -22847,13 +22839,10 @@ and the same five seconds, on a condition that the request to stop signals.
   statement that is kept, so that question could fall in one that had just given up: it
   is told to go on there.
 - **`PRAGMA busy_timeout` puts SQLite's handler back**, with the time that it says. Ours
-  takes its place as the text ends, with that time. A `PRAGMA busy_timeout` without a
+  takes its place as the statement ends, with that time. A `PRAGMA busy_timeout` without a
   value reads 0 since, as SQLite tells only the time of its own handler.
-- **A recorded run, its replay and an order of the tasks wait as before**, as nothing
-  stops a statement there.
-- `BEGIN`, `COMMIT` and the savepoints are not stopped, as 14.37 has it: a
-  `BEGIN IMMEDIATE` waits for its lock to the end of the time, which
-  [pending](pending.md) has.
+- For lock waits during `BEGIN`, in an order of the tasks and in a recorded run,
+  see [When a lock wait can end](#when-a-lock-wait-can-end).
 
 Refused: a file system of our own for SQLite whose sleep ends at the request. It keeps
 what the `PRAGMA` reads, but the handler goes on trying after it, and may get the lock
@@ -23445,8 +23434,8 @@ and their commands fail again. A plain run looks once at whether this applies.
   recording, where one thread at a time runs the program and that wait would hold it.
 - **The blocks of a query's rows** depend on no clock in an order, as in a replay.
 
-`PRAGMA busy_timeout` followed by a wait in the same text, and a cancel that comes during
-the wait, are in [pending](pending.md).
+[When a lock wait can end](#when-a-lock-wait-can-end) covers cancellation
+and a wait in the same text as `PRAGMA busy_timeout`.
 
 Refused: a limit that comes before its real time once nobody else can go on. It was written
 three times, as a timer of the order's clock and apart from it, and each time it came too
@@ -24978,3 +24967,23 @@ request to a second task and waits for its reply.
 | Round trip, no deadline | 1,962 | 1,966 |
 | Round trip, one `within` around the loop | 2,662 | 3,070 |
 | Round trip, a `within` on each turn | 2,929 | 3,343 |
+
+## When a lock wait can end
+
+A middleware can replace the `BEGIN` of `transaction` with `BEGIN IMMEDIATE`.
+While SQLite waits to acquire that lock there is still no transaction to
+undo. A deadline or cancellation can end the wait (standard library 14.37).
+The authorizer identifies the opening statement. A second statement in
+the same text, a commit, a rollback and a savepoint retain their protection.
+
+On a host thread the busy handler gives the task each pause between attempts.
+The thread waits for its answer before trying again. An interrupt sent to the
+connection could arrive after the transaction had started. A change of
+`busy_timeout` installs SQLite's own handler, so the runtime restores its
+handler between statements, even in a batch.
+
+In an order of the tasks the wait for another connection can already give
+the turn to the holder. A deadline or cancellation now competes for that
+same wait. The busy timeout still uses machine time (decision 570). A
+recording keeps the lock attempts and clock readings, so a replay can take
+the same path after even an external lock has gone away.
