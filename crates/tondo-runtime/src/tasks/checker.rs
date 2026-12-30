@@ -1248,6 +1248,10 @@ mod tests {
 
     unsafe extern "C" fn rounds() -> i32 {
         let round = (1..=100).find(|_| holds_a_taker()).expect("no round of 100 left the second task alone");
+        // A join completes before the worker unregisters the task. While
+        // the first thread still runs one, main_ended can end the process
+        // on another thread before the test harness reports success.
+        awaits("both tasks to leave the registry", || super::super::live_tasks() == 1);
         eprintln!("looked at in round {round}");
         0
     }
