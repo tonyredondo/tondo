@@ -3125,11 +3125,11 @@ mod tests {
             (Some(serde_json::json!({ "exited": true })), "the program ended", false),
             (None, "the program's connection ended, and it has not answered since", true),
         ] {
-            let (writer, program) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (writer, _program) = std::os::unix::net::UnixStream::pair().unwrap();
             let (says, said) = mpsc::channel();
             last.into_iter().for_each(|value| says.send(value).unwrap());
             drop(says);
-            observe::close(program);
+            observe::close(&writer);
             let mut session = session(nowhere(), writer, said);
             assert_eq!(session.send("tasks"), Err(why.to_string()));
             assert_eq!((session.ended, session.lost.is_some()), (over, over));
@@ -3167,8 +3167,8 @@ mod tests {
         for (via, why) in
             [(nowhere(), "the program's connection ended, and it has not answered since"), (None, "the program ended")]
         {
-            let (writer, closed) = observe::pair().unwrap();
-            observe::close(closed);
+            let (writer, _closed) = observe::pair().unwrap();
+            observe::close(&writer);
             let reader = std::io::BufReader::new(writer.try_clone().unwrap());
             let program =
                 Program { pid: 7, reader, writer, via: via.clone(), here: false, ended: false, patience: None };

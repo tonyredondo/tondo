@@ -331,11 +331,12 @@ pub(crate) fn pair() -> std::io::Result<(UnixStream, UnixStream)> {
     Ok((one, other))
 }
 
-/// Closes `end` for the tests, whoever has a copy, as a child that another starts has
-/// until it runs its program: the other end would take a write until then.
+/// Make the debugger's next write fail even if another test's child has
+/// a copy of the peer. On macOS shutting down the peer can still leave
+/// this end writable. Shut down the socket the debugger uses.
 #[cfg(test)]
-pub(crate) fn close(end: UnixStream) {
-    end.shutdown(std::net::Shutdown::Both).unwrap();
+pub(crate) fn close(writer: &UnixStream) {
+    writer.shutdown(std::net::Shutdown::Both).unwrap();
 }
 
 /// Whether a process runs. One that ended and nobody collected still

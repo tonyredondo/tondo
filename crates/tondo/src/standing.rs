@@ -547,9 +547,9 @@ mod tests {
     #[test]
     fn a_step_that_finds_the_connection_closed_says_why() {
         for (via, why) in [(Some("false"), "the program's connection ended"), (None, "the program ended")] {
-            let (mut standing, _told, asked) = stopped_at_one();
+            let (mut standing, _told, _asked) = stopped_at_one();
             standing.via = via.map(String::from);
-            observe::close(asked);
+            observe::close(&standing.points[&1].writer);
             assert_eq!(standing.answer("next", ""), json!({ "error": why }));
         }
     }

@@ -2542,9 +2542,9 @@ mod tests {
     fn a_connection_closed_before_the_first_word_says_why() {
         let lost = "the program's connection ended, and it has not answered since";
         for (via, why) in [(Some("false"), lost), (None, "the program ended")] {
-            let (mut program, answer, socket) = peer();
+            let (mut program, answer, _socket) = peer();
             drop(answer);
-            crate::observe::close(socket);
+            crate::observe::close(&program.writer);
             program.pumped.via =
                 via.map(|command| crate::observe::Via { command: command.to_string(), pid: 7, here: true });
             assert_eq!(super::begin(&mut program, &json!({})), Err(why.to_string()));
