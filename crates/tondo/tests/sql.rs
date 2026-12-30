@@ -2969,6 +2969,7 @@ fn sqlite_has_the_same_orders_twice() {
         scope.spawn(|| all("aVirtualClock", "all:60"));
         scope.spawn(|| all("aWaitOfBothKinds", "all:12"));
         scope.spawn(|| all("mutualWait", "all:4"));
+        scope.spawn(|| all("aStatementLeftWaiting", "all:4"));
         scope.spawn(|| tondo(&["test", "--filter", "aStatementLeftWaiting", "--schedules", "3", "--seed", "1"]));
         // Another order fails, found each time, and so does its command.
         for test in ["findsNone", "findsOne", "findsBoth"] {

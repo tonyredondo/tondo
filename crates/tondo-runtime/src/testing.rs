@@ -407,6 +407,7 @@ fn left(before: &HashSet<usize>) -> Vec<String> {
         crate::tasks::others_first();
         // The test's task sleeps, not its thread: a task it woke may
         // wait to run there next.
+        let _held = crate::tasks::test_poll_clock();
         crate::tasks::tondo_rt_sleep(1_000_000);
         ends.get_or_insert_with(|| {
             let now = crate::tasks::clock_now();

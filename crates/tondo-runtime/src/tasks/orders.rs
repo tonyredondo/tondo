@@ -805,6 +805,17 @@ pub(crate) fn others_first() {
     *BEHIND.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// The test runner is about to sleep to look again for tasks it left.
+/// If only a lock wait can end, its limit is on the machine's clock.
+/// Jumping from one look to the next would spend the whole test's allowance
+/// before that limit. Leave a timer of the program free to wake the holder.
+pub(crate) fn test_poll_clock() -> ClockHeld {
+    holds_clock(|| {
+        let mut queue = queue();
+        !queue.limits.is_empty() && queue.runnable.is_empty() && !timers::waited(&mut queue)
+    })
+}
+
 /// Which of `count` tasks goes, `behind` after the others: `choose` takes one of
 /// those it is given. It is asked for a task that goes alone too, as that is a
 /// step of the order, which says who goes at each.
