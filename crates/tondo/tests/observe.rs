@@ -9558,6 +9558,17 @@ fn recording_of(
     if diagnostics {
         command.env("TONDO_DIAGNOSTICS", "1");
     }
+    start_recording(command, dir, name, path, dumps, printed)
+}
+
+fn start_recording(
+    mut command: std::process::Command,
+    dir: &Path,
+    name: &str,
+    path: &str,
+    dumps: &str,
+    printed: Stdio,
+) -> (Started, BufReader<std::process::ChildStderr>, i32) {
     let mut tondo = Started::new(
         command
             .args(["run", "--record", &format!("{name}.rec"), path])
@@ -9858,9 +9869,18 @@ fn main(): !http.HttpError {
         for (name, source, signals, status) in &programs {
             let dir = &dir;
             scope.spawn(move || {
-                let (mut tondo, mut errors, program) = recording_ready(dir, name, source, "off");
+                let path = format!("{name}.to");
+                std::fs::write(dir.join(&path), source).unwrap();
+                let notes = dir.join(format!("{name}.notes"));
+                std::fs::create_dir(&notes).unwrap();
+                let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+                command.env("TONDO_RT_STALLS_NOTE", &notes);
+                let (mut tondo, mut errors, program) =
+                    start_recording(command, dir, name, &path, "off", Stdio::piped());
                 for (at, &signal) in signals.iter().enumerate() {
                     if at > 0 {
+                        // Until the first signal is kept, two sends can leave just one pending.
+                        common::until("the first signal kept", || notes.join("kept").exists().then_some(()));
                         // Time is what is under test: two that come together are one.
                         std::thread::sleep(Duration::from_millis(300));
                     }
