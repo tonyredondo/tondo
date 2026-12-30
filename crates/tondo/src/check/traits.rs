@@ -1050,10 +1050,8 @@ impl<'a> Checker<'a> {
     /// trait arguments and target (12.6).
     pub(super) fn headers_overlap(&mut self, a: (&[Ty], Ty, &[Ty]), b: (&[Ty], Ty, &[Ty])) -> bool {
         let vars: Vec<Ty> = a.2.iter().chain(b.2).copied().collect();
-        let mut map = HashMap::new();
-        let left: Vec<Ty> = a.0.iter().copied().chain([a.1]).collect();
-        let right: Vec<Ty> = b.0.iter().copied().chain([b.1]).collect();
-        left.iter().zip(&right).all(|(&x, &y)| self.types.unify_both(x, y, &vars, &mut map))
+        let pairs = a.0.iter().copied().zip(b.0.iter().copied()).chain([(a.1, b.1)]);
+        self.types.unify_pairs(pairs, &vars)
     }
 
     /// Whether a type may be of both headers, each with its type parameters,

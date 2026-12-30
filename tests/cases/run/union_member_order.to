@@ -1,0 +1,48 @@
+import std.console
+
+type Box[T] = {
+    item: T
+}
+
+type Two[A, B] = {
+    a: A
+    b: B
+}
+
+trait Named {
+    fn named(self): String
+}
+
+// Substituting Array[Int] for Z moves the first member before Bool.
+impl[Z] Named for Box[Two[Z, Int] | Two[Bool, String]] {
+    fn named(self): String {
+        "generic"
+    }
+}
+
+fn via[T: Named](x: T): String {
+    x.named()
+}
+
+fn size[Z](xs: Array[Two[Z, Int] | Two[Bool, String]]): Int {
+    xs.length()
+}
+
+// Two[Bool, Int] can match either member alone. The other member
+// determines which one it must match.
+fn shared[Z](xs: Array[Two[Z, Int] | Two[Bool, Z]]): Int {
+    xs.length()
+}
+
+fn main() {
+    let v: Two[Array[Int], Int] | Two[Bool, String] = Two { a: [1], b: 2 }
+    let box = Box { item: v }
+    console.println("{box.named()} {via(box)}")
+    let xs: Array[Two[Array[Int], Int] | Two[Bool, String]] = [v]
+    let ys: Array[Two[String, Int] | Two[Bool, String]] = []
+    let zs: Array[Two[Bool, Int] | Two[Int, Int]] = []
+    console.println("{size(xs)} {size(ys)} {shared(zs)}")
+}
+
+// expect-stdout: generic generic
+// expect-stdout: 1 0 0

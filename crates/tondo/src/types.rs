@@ -1522,45 +1522,143 @@ impl Types {
     /// Whether `pattern` matches `actual` when the parameters in `vars` are
     /// bound consistently in `map`; selects implementations (12.6).
     pub fn matches(&self, pattern: Ty, actual: Ty, vars: &[Ty], map: &mut HashMap<Ty, Ty>) -> bool {
-        if vars.contains(&pattern) {
-            return match map.get(&pattern) {
-                Some(&bound) => bound == actual,
-                None => {
-                    map.insert(pattern, actual);
-                    true
-                }
-            };
-        }
-        if pattern == actual {
-            return true;
-        }
-        self.same_shape(pattern, actual, &mut |types, a, b| types.matches(a, b, vars, map))
+        self.compare([(pattern, actual)], vars, map, false)
     }
 
     /// Whether `a` and `b` become equal for some binding of the parameters
-    /// in `vars` on either side; decides overlapping implementations (12.6).
-    /// None binds a parameter to a type that holds it, which no type equals.
+    /// in `vars` on either side (9.5, 12.6).
     pub fn unify_both(&self, a: Ty, b: Ty, vars: &[Ty], map: &mut HashMap<Ty, Ty>) -> bool {
-        let resolve = |mut ty: Ty, map: &HashMap<Ty, Ty>| {
-            while let Some(&next) = map.get(&ty) {
-                ty = next;
+        self.compare([(a, b)], vars, map, true)
+    }
+
+    /// The target may constrain a parameter in a trait argument (12.6).
+    /// Resolve their unions together, after comparing the ordered parts.
+    pub fn unify_pairs(&self, pairs: impl IntoIterator<Item = (Ty, Ty)>, vars: &[Ty]) -> bool {
+        self.compare(pairs, vars, &mut HashMap::new(), true)
+    }
+
+    fn compare(
+        &self,
+        pairs: impl IntoIterator<Item = (Ty, Ty)>,
+        vars: &[Ty],
+        map: &mut HashMap<Ty, Ty>,
+        both: bool,
+    ) -> bool {
+        let mut unions = Vec::new();
+        for (a, b) in pairs {
+            if !self.pair(a, b, vars, map, both, &mut unions) {
+                return false;
+            }
+        }
+        if unions.is_empty() {
+            return true;
+        }
+
+        // Try the member with the fewest possible partners first. An
+        // unmatched member rules out the whole branch, without trying all
+        // permutations of the others. A trial owns its bindings and any
+        // nested unions it still has to compare.
+        let mut choices = vec![(unions, map.clone())];
+        while let Some((mut pending, bindings)) = choices.pop() {
+            let Some((mut left, right)) = pending.pop() else {
+                *map = bindings;
+                return true;
+            };
+            let mut at = 0;
+            let mut best = Vec::new();
+            let mut possible = vec![false; right.len()];
+            for (i, &a) in left.iter().enumerate() {
+                let mut fits = Vec::new();
+                for (j, &b) in right.iter().enumerate() {
+                    let mut trial = bindings.clone();
+                    let mut nested = Vec::new();
+                    if self.pair(a, b, vars, &mut trial, both, &mut nested) {
+                        possible[j] = true;
+                        fits.push((j, trial, nested));
+                    }
+                }
+                if i == 0 || fits.len() < best.len() {
+                    at = i;
+                    best = fits;
+                }
+                if best.len() <= 1 {
+                    break;
+                }
+            }
+            // Before branching we have seen every pair. A member on the
+            // right with no partner rules out the branch just as well.
+            if best.len() > 1 && possible.contains(&false) {
+                continue;
+            }
+            left.swap_remove(at);
+            for (j, trial, nested) in best {
+                let mut rest = pending.clone();
+                if !left.is_empty() {
+                    let mut remaining = right.clone();
+                    remaining.swap_remove(j);
+                    rest.push((left.clone(), remaining));
+                }
+                rest.extend(nested);
+                choices.push((rest, trial));
+            }
+        }
+        false
+    }
+
+    /// Match a pattern against a fixed type, or unify variables on both
+    /// sides. A union's display order can change under substitution.
+    fn pair(
+        &self,
+        a: Ty,
+        b: Ty,
+        vars: &[Ty],
+        map: &mut HashMap<Ty, Ty>,
+        both: bool,
+        unions: &mut Vec<(Vec<Ty>, Vec<Ty>)>,
+    ) -> bool {
+        if !both && vars.contains(&a) {
+            return *map.entry(a).or_insert(b) == b;
+        }
+        let resolve = |mut ty: Ty| {
+            if both {
+                while let Some(&next) = map.get(&ty) {
+                    ty = next;
+                }
             }
             ty
         };
-        let (a, b) = (resolve(a, map), resolve(b, map));
+        let (a, b) = (resolve(a), resolve(b));
         if a == b {
             return true;
         }
-        for (var, ty) in [(a, b), (b, a)] {
-            if vars.contains(&var) {
-                let free = !self.holds(ty, var, map);
-                if free {
+        if both {
+            for (var, ty) in [(a, b), (b, a)] {
+                if vars.contains(&var) {
+                    if self.holds(ty, var, map) {
+                        return false;
+                    }
                     map.insert(var, ty);
+                    return true;
                 }
-                return free;
             }
         }
-        self.same_shape(a, b, &mut |types, x, y| types.unify_both(x, y, vars, map))
+        if let (TyKind::Union(x), TyKind::Union(y)) = (self.kind(a), self.kind(b)) {
+            if x.len() != y.len() || !(self.has_params(a) || both && self.has_params(b)) {
+                return false;
+            }
+            // An identical member must match itself: two members of a
+            // well-formed union cannot coincide for any substitution.
+            let left: Vec<_> = x.iter().copied().filter(|t| !y.contains(t)).collect();
+            let right: Vec<_> = y.iter().copied().filter(|t| !x.contains(t)).collect();
+            if left.len() == 1 {
+                return self.pair(left[0], right[0], vars, map, both, unions);
+            }
+            if !left.is_empty() {
+                unions.push((left, right));
+            }
+            return true;
+        }
+        self.same_shape(a, b, &mut |types, x, y| types.pair(x, y, vars, map, both, unions))
     }
 
     /// Whether `ty` mentions `param`, itself or by what `map` binds.
@@ -1586,7 +1684,7 @@ impl Types {
     /// for every pair of corresponding components.
     fn same_shape(&self, a: Ty, b: Ty, each: &mut dyn FnMut(&Self, Ty, Ty) -> bool) -> bool {
         match (self.kind(a), self.kind(b)) {
-            (TyKind::Tuple(x), TyKind::Tuple(y)) | (TyKind::Union(x), TyKind::Union(y)) if x.len() == y.len() => {
+            (TyKind::Tuple(x), TyKind::Tuple(y)) if x.len() == y.len() => {
                 x.iter().zip(y).all(|(&p, &q)| each(self, p, q))
             }
             (TyKind::Opaque(i, x), TyKind::Opaque(j, y)) if i == j => x.iter().zip(y).all(|(&p, &q)| each(self, p, q)),

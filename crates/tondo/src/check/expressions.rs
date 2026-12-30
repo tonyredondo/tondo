@@ -910,6 +910,14 @@ impl<'a> Checker<'a> {
         }
         let (expected, found) = (self.types.kind(pattern).clone(), self.types.kind(actual).clone());
         match (expected, found) {
+            (TyKind::Union(_), TyKind::Union(_)) => {
+                // Inference is tentative. A mismatch must leave the other
+                // arguments free to determine the missing types.
+                let mut trial = inference.map.clone();
+                if self.types.matches(pattern, actual, &inference.vars, &mut trial) {
+                    inference.map = trial;
+                }
+            }
             (TyKind::Tuple(items), TyKind::Tuple(values)) if items.len() == values.len() => {
                 for (item, value) in items.into_iter().zip(values) {
                     self.unify(inference, item, value);

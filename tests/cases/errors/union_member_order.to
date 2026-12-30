@@ -1,0 +1,48 @@
+// The same members in a different order overlap in an implementation
+// header (12.6) and in a union member (9.5).
+type Box[T] = {
+    item: T
+}
+
+type Two[A, B] = {
+    a: A
+    b: B
+}
+
+trait Named {
+    fn named(self): String
+}
+
+// Substituting Array[Int] for Z moves the first member before Bool.
+impl[Z] Named for Box[Two[Z, Int] | Two[Bool, String]] {
+    fn named(self): String {
+        "generic"
+    }
+}
+
+impl Named for Box[Two[Array[Int], Int] | Two[Bool, String]] {
+    fn named(self): String {
+        "specific"
+    }
+}
+
+fn same[Z](_: Box[Two[Z, Int] | Two[Bool, String]] | Box[Two[Array[Int], Int] | Two[Bool, String]]) {}
+
+// Matching a single member or binding Z twice to different types is not enough.
+fn apart[Z](_: Box[Two[Z, Int] | Two[Bool, Z]] | Box[Two[Array[Int], Int] | Two[Bool, String]]) {}
+
+// Both orders work for the trait arguments in isolation. Only one
+// also works for Box[Int], and neither works for Box[String].
+trait Holds[T] {}
+
+impl[A, B] Holds[Two[Int, A] | Two[Bool, B]] for Box[A] {}
+
+impl[X, Y] Holds[Two[X, Int] | Two[Y, Bool]] for Box[Int] {}
+
+impl[X, Y] Holds[Two[X, Int] | Two[Y, Bool]] for Box[String] {}
+
+fn main() {}
+
+// expect-error: E1111 `impl Named for Box[Two[Array[Int], Int] | Two[Bool, String]]` overlaps an earlier implementation
+// expect-error: E1102 are one type when `Z` is `Array[Int]`, so a union cannot have both
+// expect-error: E1111 `impl Holds for Box[Int]` overlaps an earlier implementation for `Box[A]`
