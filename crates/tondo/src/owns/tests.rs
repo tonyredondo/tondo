@@ -998,6 +998,86 @@ fn a_panic_may_be_heard_after_a_release_of_nothing() {
     refused(VALUES, "still holding the `String`", ways(false));
 }
 
+/// Only a panic path leaks the text. A check immediately after a quiet
+/// statement is folded to false. After a jump or another check it may
+/// hear a panic from another task.
+fn panic_path(
+    hears: crate::mir::Hears,
+    middle: fn(&Names) -> Vec<Statement>,
+    jumps: bool,
+) -> impl FnOnce(&Names) -> Vec<BlockData> {
+    move |l| {
+        let mut first = vec![set(at(l.text), Rvalue::Call(Callee::Fn(FnId(9)), vec![]))];
+        first.extend(middle(l));
+        let mut second = vec![set(at(l.flag), Rvalue::Unwinding(hears))];
+        if !jumps {
+            first.append(&mut second);
+        }
+        vec![
+            block(first, if jumps { go(1) } else { branch(l.flag, 3, 2) }),
+            block(second, branch(l.flag, 3, 2)),
+            block(vec![release(at(l.text))], go(3)),
+            block(vec![release(at(l.values))], end()),
+        ]
+    }
+}
+
+#[test]
+fn a_panic_is_heard_after_a_jump() {
+    use crate::mir::Hears;
+    let quiet = |l: &Names| vec![number(l.n, 1)];
+    for hears in [Hears::All, Hears::Later] {
+        right(VALUES, panic_path(hears, quiet, false));
+        refused(VALUES, "still holding the `String`", panic_path(hears, quiet, true));
+    }
+    right(VALUES, panic_path(Hears::Own, quiet, true));
+}
+
+#[test]
+fn a_panic_is_heard_after_another_check() {
+    use crate::mir::Hears;
+    let asked = |l: &Names| vec![number(l.n, 1), set(at(l.b), Rvalue::Unwinding(Hears::All))];
+    for hears in [Hears::All, Hears::Later] {
+        refused(VALUES, "still holding the `String`", panic_path(hears, asked, false));
+    }
+    right(VALUES, panic_path(Hears::Own, asked, false));
+}
+
+#[test]
+fn a_release_of_nothing_cannot_raise_its_own_panic() {
+    use crate::mir::Hears;
+    let nothing = |l: &Names| vec![Statement::Clear(l.was), release(at(l.was))];
+    for jumps in [false, true] {
+        for hears in [Hears::All, Hears::Later] {
+            refused(VALUES, "still holding the `String`", panic_path(hears, nothing, jumps));
+        }
+        right(VALUES, panic_path(Hears::Own, nothing, jumps));
+    }
+}
+
+/// After the paths meet, the flag still says whether the check came
+/// just after the assignment or after a jump.
+#[test]
+fn a_saved_panic_check_keeps_its_answer_at_a_join() {
+    for (then, otherwise) in [(1, 2), (2, 1)] {
+        refused(VALUES, "still holding the `String`", |l| {
+            let asked = || set(at(l.b), Rvalue::Unwinding(crate::mir::Hears::All));
+            vec![
+                block(
+                    vec![set(at(l.text), Rvalue::Call(Callee::Fn(FnId(9)), vec![]))],
+                    branch(l.flag, then, otherwise),
+                ),
+                block(vec![number(l.n, 1)], go(3)),
+                block(vec![number(l.n, 1), asked()], go(4)),
+                block(vec![asked()], go(4)),
+                block(vec![], branch(l.b, 6, 5)),
+                block(vec![release(at(l.text))], go(6)),
+                block(vec![release(at(l.values))], end()),
+            ]
+        });
+    }
+}
+
 /// A panic that waited for new code is over where that is told, also with no
 /// `defer` run after it: the call that comes then, on that way alone, may give
 /// its value, which is let go of.

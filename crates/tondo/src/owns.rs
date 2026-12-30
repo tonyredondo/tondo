@@ -189,6 +189,18 @@ enum Fact {
     Held,
 }
 
+/// Which panics a check can hear, apart from a failing index.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Panics {
+    #[default]
+    Any,
+    /// The generated code skips the check just after an inline operation.
+    Inline,
+    /// After a jump, another check or a release of nothing, only a panic
+    /// from another task can arrive.
+    OtherTasks,
+}
+
 /// What a check for a panic or a cancel asks of the statement before it.
 #[derive(Clone, Debug, Default)]
 struct Last {
@@ -197,9 +209,9 @@ struct Last {
     /// Whether it may give a value while the task unwinds.
     may: bool,
     /// What there was before it, when an index it reads may panic: then it
-    /// did nothing. And whether nothing else of it may.
+    /// did nothing.
     before: Option<std::rc::Rc<State>>,
-    quiet: bool,
+    panics: Panics,
     /// Whether it is a call, which may give what it has when a reload ends its
     /// wait. Any other operation then gave nothing.
     calls: bool,
@@ -401,6 +413,15 @@ pub fn check(body: &Body, types: &Types, signatures: &Signatures, work: u64) -> 
 /// `Walk::at` counts the statements of a block from one.
 fn from_one((block, at): (u32, u32)) -> (u32, u32) {
     (block, at + 1)
+}
+
+impl Last {
+    /// The next check does not come just after the statement.
+    fn past_inline(&mut self) {
+        if self.panics == Panics::Inline {
+            self.panics = Panics::OtherTasks;
+        }
+    }
 }
 
 impl State {
@@ -1376,12 +1397,20 @@ impl Walk<'_> {
             Rvalue::FnValue(_) => Node::Static,
             Rvalue::Unwinding(_) if state.ending >= 3 => Node::Const(1),
             Rvalue::Cancelled(_) if state.ending != 0 => Node::Const(state.ending.min(3) as i128),
-            Rvalue::Unwinding(_) => {
+            Rvalue::Unwinding(hears) => {
                 let last = state.last.clone().unwrap_or_default();
-                let new = state.new_id();
-                let may = last.may || !matches!(rvalue, Rvalue::Unwinding(Hears::Own));
-                state.facts.insert(new, Fact::Unwinding(last, may));
-                Node::Plain(new)
+                let own = matches!(hears, Hears::Own);
+                // Keep a known answer in the value itself. Two checks may
+                // meet at a branch after the last statement has changed.
+                if last.before.is_none() && (last.panics == Panics::Inline || own && last.panics == Panics::OtherTasks)
+                {
+                    Node::Const(0)
+                } else {
+                    let new = state.new_id();
+                    let may = last.may || !own;
+                    state.facts.insert(new, Fact::Unwinding(last, may));
+                    Node::Plain(new)
+                }
             }
             Rvalue::Cancelled(_) => {
                 let last = state.last.clone().unwrap_or_default();
@@ -1760,13 +1789,18 @@ impl Walk<'_> {
             }
         }
         self.assign(&mut state, &loc, node);
-        if !asks {
+        if asks {
+            state.last.iter_mut().for_each(Last::past_inline);
+        } else {
             let gives = place.path.is_empty() && !matches!(rvalue, Rvalue::Use(_));
             state.last = Some(Last {
                 written: if gives { vec![place.local] } else { Vec::new() },
                 may: crate::verify::may_give_unwinding(rvalue),
                 before: None,
-                quiet: matches!(rvalue, Rvalue::Use(_) | Rvalue::Aggregate(_) | Rvalue::Variant(..)),
+                panics: match rvalue {
+                    Rvalue::Use(_) | Rvalue::Aggregate(_) | Rvalue::Variant(..) => Panics::Inline,
+                    _ => Panics::Any,
+                },
                 calls: matches!(rvalue, Rvalue::Call(..) | Rvalue::CallIndirect(..)),
             });
         }
@@ -1971,7 +2005,7 @@ impl Walk<'_> {
         let mut states = self.stepped(state, statement)?;
         if before.is_some() {
             for state in &mut states {
-                let last = state.last.get_or_insert_with(|| Last { quiet: true, ..Last::default() });
+                let last = state.last.get_or_insert_with(|| Last { panics: Panics::Inline, ..Last::default() });
                 last.before = before.clone().filter(|_| state.misses);
             }
         }
@@ -2030,7 +2064,12 @@ impl Walk<'_> {
                 if taken && state.inside > 0 && !objects(&node).is_empty() {
                     return Err(Stop::Refused("lets go of a parameter inside a `recover` it was passed into".into()));
                 }
-                for id in objects(&node) {
+                let held = objects(&node);
+                if held.is_empty() {
+                    state.last = Some(Last { panics: Panics::OtherTasks, ..Last::default() });
+                    return Ok(vec![state]);
+                }
+                for id in held {
                     if !state.alive(id) {
                         return Err(Stop::Refused(format!("lets go twice of {}", self.tell(&state, id))));
                     }
@@ -2116,9 +2155,6 @@ impl Walk<'_> {
                 state.ids.remove(&join);
                 Ok(vec![state])
             }
-            // Nothing of the statement before may panic, and the check asks
-            // for nothing else after one that calls nothing.
-            Some(Fact::Unwinding(last, _)) if truth && last.quiet && last.before.is_none() => Ok(Vec::new()),
             Some(Fact::Unwinding(last, may)) if truth => {
                 state.ending = 3;
                 Ok(self.cut_short(state, &last, may))
@@ -2181,7 +2217,7 @@ impl Walk<'_> {
         let written = &last.written;
         if let Some(before) = &last.before {
             let before = State { ending: state.ending, ..(**before).clone() };
-            let after = may && !last.quiet;
+            let after = may && last.panics != Panics::Inline;
             return std::iter::once(before).chain(after.then_some(state)).collect();
         }
         let mut zeros = state.clone();
@@ -2304,6 +2340,7 @@ impl Walk<'_> {
             }
             for mut state in states {
                 state.misses = false;
+                state.last.iter_mut().for_each(Last::past_inline);
                 let result = match &data.terminator {
                     Terminator::Goto(to) => {
                         pending.push((to.0 as usize, state));
@@ -2767,7 +2804,8 @@ impl Walk<'_> {
     fn tail_of(&self, state: &State) -> Vec<i64> {
         let mut out = vec![state.lost.is_some() as i64, state.ending, state.inside as i64];
         if let Some(last) = &state.last {
-            out.extend(last.written.iter().map(|local| local.0 as i64).chain([last.may as i64]));
+            let asks = [last.may as i64, last.panics as i64, last.before.is_some() as i64];
+            out.extend(last.written.iter().map(|local| local.0 as i64).chain(asks));
         }
         out
     }
