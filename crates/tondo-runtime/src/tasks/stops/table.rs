@@ -6,9 +6,6 @@
 //! compiled code does: a mark that the first left behind shows in the second. Where
 //! the panic of a task of a `recover` takes it there, that one stops it as well, and
 //! says whether a cancel goes on. That of the task's own code is read, cancelled or not.
-//!
-//! What the runtime does another way is in `WAYS`, each with its name: the rule
-//! with all of them is what it does, and a mend takes its own out.
 
 use super::Blocks;
 use crate::panics::table;
@@ -92,10 +89,6 @@ enum Goes {
     Lost,
 }
 
-/// What the runtime does another way than the rule.
-const WAYS: [&str; 1] = ["a passed deadline does not keep a call that needs no wait from beginning"];
-const TODAY: u32 = (1 << WAYS.len()) - 1;
-
 fn cleanup(block: &Layer) -> bool {
     matches!(block, Defer | Unwinding)
 }
@@ -113,9 +106,8 @@ fn own_time(stack: &[Layer]) -> Option<usize> {
     found
 }
 
-/// The rule, with those of `WAYS` whose bit is set. The deadlines of `reasons` come
-/// in the order in which they passed.
-fn rule(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
+/// The deadlines in `reasons` come in the order in which they passed.
+fn rule(stack: &[Layer], reasons: &[Why], place: At) -> Goes {
     if place == At::Undone {
         // Whatever comes waits for the next check, once that `defer` is there.
         return Goes::On;
@@ -130,7 +122,7 @@ fn rule(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
         // It has nothing to go on with, whatever holds a cancel.
         return stack.iter().rposition(cleanup).map_or(Goes::End, Goes::Defer);
     }
-    match lands(stack, reasons, place, ways) {
+    match lands(stack, reasons, place) {
         _ if place == At::Release && drops(stack) => Goes::Cuts,
         Goes::On => Goes::On,
         _ if place == At::Release => Goes::Cuts,
@@ -141,7 +133,7 @@ fn rule(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
 /// Where the check for a panic, after any call, takes the task.
 fn panics_first(stack: &[Layer], reasons: &[Why]) -> Goes {
     let panics: Vec<Why> = reasons.iter().copied().filter(|reason| matches!(reason, Panic(_))).collect();
-    lands(stack, &panics, At::Other, TODAY)
+    lands(stack, &panics, At::Other)
 }
 
 /// Whether what a cleanup lets go of here is let go of by what unwinds, which it is
@@ -156,11 +148,11 @@ fn drops(stack: &[Layer]) -> bool {
 fn again(stack: &[Layer], reasons: &[Why], place: At, first: Goes) -> Goes {
     match first {
         // It asks for itself, after a call.
-        Goes::On => rule(stack, reasons, At::Brought, TODAY),
-        Goes::Cuts if drops(stack) => rule(stack, reasons, At::Brought, TODAY),
+        Goes::On => rule(stack, reasons, At::Brought),
+        Goes::Cuts if drops(stack) => rule(stack, reasons, At::Brought),
         // What cut the wait for the job takes the task with it.
         Goes::Cuts => match panics_first(stack, reasons) {
-            Goes::On => lands(stack, reasons, place, TODAY),
+            Goes::On => lands(stack, reasons, place),
             panic => panic,
         },
         goes => goes,
@@ -174,8 +166,8 @@ fn caught(stack: &[Layer], reasons: &[Why], place: At, at: usize) -> Goes {
     let cancel: Vec<Why> = reasons.iter().copied().filter(|reason| matches!(reason, Cancel | End)).collect();
     let around = &stack[..at];
     let cut = match place {
-        At::WaitBrings | At::WaitGives => lands(stack, &cancel, place, TODAY) != Goes::On,
-        At::Release => !drops(stack) && lands(stack, &cancel, place, TODAY) != Goes::On,
+        At::WaitBrings | At::WaitGives => lands(stack, &cancel, place) != Goes::On,
+        At::Release => !drops(stack) && lands(stack, &cancel, place) != Goes::On,
         // That wait cancels the task that made it.
         At::Nothing => true,
         _ => false,
@@ -183,12 +175,11 @@ fn caught(stack: &[Layer], reasons: &[Why], place: At, at: usize) -> Goes {
     if cut {
         return around.iter().rposition(cleanup).map_or(Goes::End, Goes::Defer);
     }
-    lands(around, &cancel, At::BroughtLast, TODAY)
+    lands(around, &cancel, At::BroughtLast)
 }
 
 /// Where the first of `reasons` that acts at `place` takes the task.
-fn lands(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
-    let way = |at: u32| ways >> at & 1 != 0;
+fn lands(stack: &[Layer], reasons: &[Why], place: At) -> Goes {
     let last_cleanup = |from: usize| (from..stack.len()).rev().find(|&at| cleanup(&stack[at]));
     let own_time = own_time(stack);
     let waits = matches!(place, At::WaitBrings | At::WaitGives | At::Release);
@@ -226,11 +217,10 @@ fn lands(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
         let stops = waits
             || cleanup.is_none()
                 && match place {
-                    At::Before => !(way(0) && deadline),
+                    At::Before | At::Checkpoint => true,
                     // What the call gave stays with a cancelled task, until the program ends.
                     At::Brought => panic || reason == End,
                     At::BroughtLast => !deadline,
-                    At::Checkpoint => true,
                     _ => panic,
                 };
         if stops {
@@ -650,7 +640,7 @@ fn cases<'a>(stack: &'a [Layer], reasons: &[Why], place: At) -> Vec<Case<'a>> {
         // Each of them comes last, where the others do not end the wait before.
         for &last in reasons {
             let rest: Vec<Why> = reasons.iter().copied().filter(|&reason| reason != last).collect();
-            if rule(stack, &rest, place, TODAY) == Goes::On {
+            if rule(stack, &rest, place) == Goes::On {
                 cases.push(case(rest, Some(last), false));
             }
         }
@@ -661,7 +651,7 @@ fn cases<'a>(stack: &'a [Layer], reasons: &[Why], place: At) -> Vec<Case<'a>> {
 unsafe extern "C" fn compares() -> i32 {
     start_workers();
     let other = std::thread::spawn(brings);
-    let (mut total, mut told, mut wrong) = (0, [0; WAYS.len()], Vec::new());
+    let (mut total, mut wrong) = (0, Vec::new());
     for length in 0..=4u32 {
         for code in 0..5usize.pow(length) {
             let kind = |at| [Within, Recover, Defer, Unwinding, C][code / 5usize.pow(at) % 5];
@@ -675,7 +665,7 @@ unsafe extern "C" fn compares() -> i32 {
                     }
                     let (goes, after, stopped) = today(&case);
                     total += 1;
-                    let said = rule(&stack, &order, place, TODAY);
+                    let said = rule(&stack, &order, place);
                     let then = again(&stack, &order, place, said);
                     let from = match then {
                         Goes::To(at) if stack[at] == Recover => Some(caught(&stack, &order, place, at)),
@@ -687,10 +677,6 @@ unsafe extern "C" fn compares() -> i32 {
                             "{stack:?} at {place:?}, before {before:?}, during {during:?}, early {early}: \
                              the runtime {goes:?}, then {after:?} and {stopped:?}, the rule {said:?}, then {then:?} and {from:?}"
                         ));
-                    }
-                    // A way that no case tells is one the runtime has no more.
-                    for (at, told) in told.iter_mut().enumerate() {
-                        *told += usize::from(rule(&stack, &order, place, TODAY & !(1 << at)) != goes);
                     }
                 }
             }
@@ -707,10 +693,6 @@ unsafe extern "C" fn compares() -> i32 {
     other.join().unwrap();
     let shown = wrong.iter().take(20).map(|case| format!("\n  {case}")).collect::<String>();
     assert!(wrong.is_empty(), "{} of {total} cases go another way:{shown}", wrong.len());
-    for (way, told) in WAYS.iter().zip(told) {
-        assert!(told > 0, "no case tells this way of the runtime, which is a mend to take out: {way}");
-        eprintln!("{told} cases: {way}");
-    }
     eprintln!("{total} cases as the rule says");
     0
 }

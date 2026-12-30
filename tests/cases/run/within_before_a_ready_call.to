@@ -1,0 +1,74 @@
+// A deadline ends a block before it takes anything that is already there
+// (11.15 and 11.17). Each call could finish without waiting. The calls after
+// the block see exactly what was there before it.
+import std.console
+import std.sync
+import std.tasks
+import std.time
+
+fn count(started: sync.Atomic[Int]) {
+    _ = started.add(1)
+}
+
+fn main() {
+    let past = time.milliseconds(0)
+    let (to, from) = channel[Int](4)
+    to.send(1)
+    to.send(2)
+    to.send(3)
+    let sent = within past { to.send(4) }
+    let got = within past { from.receive() }
+    let arm =
+        within past {
+            select {
+                from.receive() => {}
+            }
+        }
+    let looped =
+        within past {
+            for _ in from {
+                break
+            }
+        }
+    to.close()
+    console.println("channel {sent.isErr()} {got.isErr()} {arm.isErr()} {looped.isErr()}")
+    for value in from {
+        console.println("left {value}")
+    }
+
+    let total = sync.Mutex(0)
+    let update =
+        within past {
+            total.update(
+                (n) {
+                    n += 1
+                },
+            )
+        }
+    let gate = sync.Semaphore(1)
+    let permit = within past { gate.acquire().release() }
+    let alone = sync.Barrier(1)
+    let barrier =
+        within past {
+            _ = alone.wait()
+        }
+    console.println("turns {update.isErr()} {total.get()} {permit.isErr()} {barrier.isErr()}")
+
+    let (started, one) = (sync.Atomic(0), tasks.limit(1))
+    let spawnResult =
+        within past {
+            _ =
+                within one {
+                    let job = spawn count(started)
+                    job.wait()
+                }
+        }
+    console.println("spawn {spawnResult.isErr()} {started.load()}")
+}
+
+// expect-stdout: channel true true true true
+// expect-stdout: left 1
+// expect-stdout: left 2
+// expect-stdout: left 3
+// expect-stdout: turns true 0 true true
+// expect-stdout: spawn true 0

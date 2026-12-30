@@ -1,0 +1,20 @@
+// An expired deadline leaves the next line alone even when a previous
+// read already brought it into the reader's buffer.
+import std.console
+import std.io
+import std.time
+
+fn main() {
+    let input = io.reader("first\nsecond\nthird\n")
+    console.println("{input.readLine()}")
+    let stopped =
+        within time.nanoseconds(0) {
+            _ = input.readLine()
+        }
+    console.println("timed out {stopped.isErr()}")
+    console.println("{input.readLine()}")
+}
+
+// expect-stdout: ok(some(first))
+// expect-stdout: timed out true
+// expect-stdout: ok(some(second))

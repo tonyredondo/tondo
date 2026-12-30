@@ -68,9 +68,9 @@ fn main() {
   still do what needs no wait, as taking a free lock or sending to a channel
   with room, so shared state stays right. A wait a `defer` needs ends at once,
   and ends that `defer`. A call that brings something or takes a turn, as a
-  read, a receive, a send to a channel, an accept or a lock, stops a cancelled
-  task too, which does not make it: what a read or a receive would bring stays
-  for the next one. What a call that ended gave stays with the task until then,
+  read, a receive, a send to a channel, an accept or a lock, stops the task
+  before the call if it was cancelled or its deadline passed. The line or
+  message stays for the next caller. The task keeps what a finished call gave,
   so `let server = app.start()?` gets the `defer server.stop()` of the next
   line: write it there, as after some twenty calls more of a function value, or
   of a function that may wait, the task stops even so, and at the first of them
@@ -331,10 +331,15 @@ fn main() {
   profiles. `log.Context` holds the logger that `log.info(...)` and the other
   functions of `std.log` write with.
 
-`within limit { ... }` gives a block a deadline: when it passes, the
-block's next wait ends, its `defer`s run and its tasks are cancelled, and
-the result is `err(time.TimedOut)`. In the `defer`s of a cancelled task, as
-on SIGTERM, a wait ends at once, but one inside a `within` goes on until
+`within limit { ... }` gives a block a deadline. Once it passes, the block
+stops at a wait or before the next read, receive, send to a channel, accept,
+lock or spawn under a limit, even if ready. Its `defer`s run, its tasks are
+cancelled and the result is `err(time.TimedOut)`. If your reader builds one
+item from several reads, keep each piece in the reader before asking for
+the next. Resume with that same reader.
+
+In the `defer`s of a cancelled task, as on SIGTERM, a wait ends at once,
+but one inside a `within` goes on until
 its deadline, also when the cancel comes while it waits, or when a limit
 around the `defer` is over. The panic of another task of the block does the
 same in any `defer`: it lets the `defer` end first. A library's `stop()`

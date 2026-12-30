@@ -27,8 +27,20 @@ pub(crate) struct Within {
     cleanups: usize,
 }
 
+/// Only calls that can take something ask for this count. An open deadline
+/// does not make compiled code call the runtime after every call, as raising
+/// ATTENTION would. The task that checks has entered its own blocks already.
+static WITHINS: AtomicUsize = AtomicUsize::new(0);
+
+impl Drop for Within {
+    fn drop(&mut self) {
+        WITHINS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 impl Within {
     fn new(at: Instant, cleanups: usize) -> Within {
+        WITHINS.fetch_add(1, Ordering::Relaxed);
         Within { at, system: 0, cleanups }
     }
 }
@@ -73,20 +85,26 @@ pub(super) fn withins_left() {
     }
 }
 
+/// Whether the call must ask its task before taking a value or a turn.
+#[inline(always)]
+pub(crate) fn may_stop() -> bool {
+    ATTENTION.load(Ordering::Relaxed) as usize | WITHINS.load(Ordering::Relaxed) != 0
+}
+
 /// Whether an operation that may wait ends at once without being done: in
-/// a cancelled task, but not in its `defer`s, nor while C holds the panic that
-/// stops it. Those do what needs no wait, and `Wait::block` ends their waits at
+/// a cancelled task or past its deadline, but not while a cleanup or C
+/// holds the reason. Those do what needs no wait, and `Wait::block` ends their waits at
 /// once (11.15).
 #[inline(always)]
 pub(crate) fn stops() -> bool {
     // Nearly always nothing asks for attention, as exploring orders does, and
     // the running task, which costs a call to find, is not read.
-    attended() && stops_apart(current())
+    may_stop() && stops_apart(current(), Place::Before)
 }
 
 /// `stops` with a lock of the runtime's held, where no other task may come.
 pub(super) fn stops_here() -> bool {
-    attended() && stops_as_it_is(current())
+    may_stop() && stops_as_it_is(current(), Place::Before)
 }
 
 /// `stops`, before a call that brings something or takes a turn, as a read or
@@ -96,22 +114,29 @@ pub(super) fn stops_here() -> bool {
 /// recorded or replayed, before it takes what the program had.
 #[inline]
 pub(crate) fn refused() -> bool {
-    attended() && (crate::panics::alone_cannot("waits") || refused_apart())
+    may_stop() && (crate::panics::alone_cannot("waits") || refused_apart(Place::Before))
 }
 
 /// `refused`, for a call that may be of what is in memory, or that says itself what a
 /// condition cannot do.
 #[inline]
 pub(crate) fn refused_if_told() -> bool {
-    attended() && refused_apart()
+    may_stop() && refused_apart(Place::Before)
+}
+
+/// The next piece of a value the same call has already started reading.
+/// A deadline may still cut a wait, but leaves a ready value to its caller.
+#[inline]
+pub(crate) fn refused_midway() -> bool {
+    attended() && refused_apart(Place::Brought)
 }
 
 /// Out of line, as nearly no call comes here: in place it had each event of
 /// JSON save two registers more.
 #[cold]
 #[inline(never)]
-fn refused_apart() -> bool {
-    let stops = stops();
+fn refused_apart(place: Place) -> bool {
+    let stops = stops_apart(current(), place);
     if stops {
         crate::panics::start_noted();
     }
@@ -122,15 +147,45 @@ fn refused_apart() -> bool {
 /// send and receive, which called `stops` to read that nothing asks.
 #[cold]
 #[inline(never)]
-fn stops_apart(task: *mut Task) -> bool {
+fn stops_apart(task: *mut Task, place: Place) -> bool {
     asks();
-    stops_as_it_is(task)
+    stops_as_it_is(task, place)
 }
 
-fn stops_as_it_is(task: *mut Task) -> bool {
-    unsafe { task.as_ref() }.is_some_and(|task| {
-        task.stops_at(Place::Before, None).is_some() || (!task.blocks.runs_defer() && task.is_told())
-    })
+#[inline]
+fn stops_as_it_is(task: *mut Task, place: Place) -> bool {
+    let Some(running) = (unsafe { task.as_ref() }) else { return false };
+    // A ready call may never park. Ask before it takes anything, while it
+    // can still leave the value for the next caller (11.15 and 11.17).
+    let late = if place == Place::Before && !running.withins.is_empty() { late_now(running) } else { None };
+    if late.is_none() && running.told.is_none() && !running.is_asked() {
+        return false;
+    }
+    stop_before_call(unsafe { &mut *task }, place, late)
+}
+
+/// A coarse tick, as at a checkpoint, could take a value even after
+/// time.remaining() reported zero.
+#[inline(never)]
+fn late_now(task: &Task) -> Option<usize> {
+    let level = task.nearest_to_stop()?;
+    let now = if task.clock == 0 && ahead() == 0 { Instant::now() } else { deadline_now(task.clock) };
+    (now >= task.withins[level].at).then_some(level)
+}
+
+#[cold]
+#[inline(never)]
+fn stop_before_call(task: &mut Task, place: Place, late: Option<usize>) -> bool {
+    if task.is_told() && !task.blocks.runs_defer() {
+        return true;
+    }
+    let Some(stop) = task.stops_at(place, late) else { return false };
+    // A cancellation or a panic is already visible to start_noted. A
+    // deadline needs the block to unwind to, just as after a cut wait.
+    if matches!(stop.reason, Reason::Deadline(_)) {
+        task.is_told_to(stop);
+    }
+    true
 }
 
 impl Task {

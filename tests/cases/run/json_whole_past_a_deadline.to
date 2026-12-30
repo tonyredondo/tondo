@@ -1,6 +1,8 @@
 // What a stream of JSON gave whole is not lost to a deadline that passes as it
 // is read: `json.values` and `json.decodeFrom` give it, and the block stops at
-// its next wait. One that had passed before leaves the stream as it was.
+// its next wait. One that had passed before leaves the stream as it was. A program
+// that asks a reader for each event is stopped before the next one, and may go on
+// from there.
 
 import std.console
 import std.io
@@ -100,12 +102,37 @@ fn main(): !(io.IoError | json.JsonError) {
         () => console.println("got {json.decodeFrom[Array[Slow]](sixth)}"),
     )
 
+    let (seventhOut, seventh) = holds("[12, 13]")
+    seventhOut.close()?
+    let events = json.readerFrom(seventh)
+    limited(
+        "passes between two events",
+        () {
+            console.println("got {events.next()}")
+            late()
+            console.println("got {events.next()}")
+        },
+    )
+    console.println("then {events.next()}")
+
+    // A previous checkpoint may have cached the coarse time. Even with
+    // the bytes in hand the next value belongs to the call after the block.
+    var numbers = json.values[Int](io.reader("14 15"))
+    console.println("first {numbers.next()}")
+    let expired =
+        within time.microseconds(200) {
+            _ = tasks.cancelled()
+            for (time.remaining() ?? time.seconds(0)) > time.seconds(0) {}
+            _ = numbers.next()
+        }
+    console.println("expired {expired.isErr()}, then {numbers.next()}")
+
     // The panic of another task cuts the wait as the deadline did.
-    let (silent, seventh) = io.pipe()
+    let (silent, eighth) = io.pipe()
     let stopped =
         recover {
             let other = spawn fails()
-            console.println("got {json.decodeFrom[Int](seventh)}")
+            console.println("got {json.decodeFrom[Int](eighth)}")
             other.wait()
         }
     console.println("a panic in a wait: {if stopped.isErr() { "stopped" } else { "went on" }}")
@@ -128,4 +155,9 @@ fn fails() {
 // expect-stdout: passes in a wait: timed out
 // expect-stdout: got err(expected an integer, found a string at $[1] (line 1, column 9))
 // expect-stdout: passes in a wrong document: timed out
+// expect-stdout: got ok(some(BeginArray))
+// expect-stdout: passes between two events: timed out
+// expect-stdout: then ok(some(Number(12)))
+// expect-stdout: first some(ok(14))
+// expect-stdout: expired true, then some(ok(15))
 // expect-stdout: a panic in a wait: stopped

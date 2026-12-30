@@ -760,6 +760,7 @@ impl serialization.Source for Reader {
             10 => serialization.Event.Key(self.native.text())
             11 => serialization.Event.Int(self.native.integer())
             _ => {
+                tasksNative.cutCheckpoint()
                 let kind = if self.native.where(0).startsWith("cannot read") {
                     ErrorKind.Io
                 } else {
@@ -968,7 +969,7 @@ pub fn decodeAll[T: serialization.Decode](
     limits: JsonLimits = JsonLimits.Default,
 ): Array[T] ! JsonError {
     let input = reader(text, unknownFields, allowDuplicateKeys, limits)
-    input.native.several()
+    input.native.whole(true)
     var found: Array[T] = []
     for {
         match serialization.Source.next(input)? {
@@ -1010,7 +1011,7 @@ pub fn values[T: serialization.Decode](
     limits: JsonLimits = JsonLimits.Default,
 ): Values[T] {
     let input = readerFrom(stream, unknownFields, allowDuplicateKeys, limits)
-    input.native.several()
+    input.native.whole(true)
     Values { input, done: false }
 }
 
@@ -1056,7 +1057,9 @@ pub fn decodeFrom[T: serialization.Decode](
     limits: JsonLimits = JsonLimits.Default,
 ): T ! JsonError {
     stopsHere()
-    whole[T](readerFrom(stream, unknownFields, allowDuplicateKeys, limits))
+    let input = readerFrom(stream, unknownFields, allowDuplicateKeys, limits)
+    input.native.whole(false)
+    whole[T](input)
 }
 
 /// Writes the JSON text of a value to a stream. Canonical output is
@@ -1074,11 +1077,9 @@ pub fn encodeTo[T: serialization.Encode](
     _ = out.finish()?
 }
 
-/// Where a cancelled task stops, or one past a deadline: before it reads a
-/// stream, though it need not wait. Not after, where what the read gave, a value
-/// or what is wrong with it, would be lost; a read that was cut stops it by
-/// itself. The runtime's functions do not stop it, as they are the same over a
-/// text.
+/// Give other tasks a turn before reading the stream. The reader also
+/// checks the exact deadline before taking the first event of a value.
+/// A checkpoint after the read could discard a completed value.
 fn stopsHere() {
     tasksNative.checkpoint()
 }

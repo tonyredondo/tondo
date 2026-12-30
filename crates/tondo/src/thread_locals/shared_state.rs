@@ -53,7 +53,7 @@ const TOUCHES: &[(&str, &str)] = &[
     ("the value, until a task computed it", "context_field"),
     (
         "the turn to read, or to pass a piece on",
-        "json_fail json_field json_integer json_next json_next_event json_raw json_several \
+        "json_fail json_field json_integer json_next json_next_event json_raw json_whole \
          json_skip json_text json_where",
     ),
 ];

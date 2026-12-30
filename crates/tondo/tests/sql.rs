@@ -541,6 +541,8 @@ fn driver(server: Answers): sql.Driver {
             sql.Connection {
                 run: (statement): sql.Outcome ! sql.SqlError {
                     if statement.operation == sql.Operation.Rollback {
+                        let left = time.remaining() ?? panic("unbounded rollback")
+                        assert(left.nanoseconds() > 0, "expired cleanup")
                         _ = server.ack.acquire()
                         server.complete.store(true)
                     }
@@ -582,6 +584,25 @@ test cancelledWhileItWaits {
         stopping.wait()
         assert(server.complete.load())
         assert(server.closed.load() == 0)
+    })
+    assert(result.isOk())
+}
+
+test deadlineInCallback {
+    let result = testing.withVirtualTime((_): !sql.SqlError {
+        let server = answers()
+        let db = sql.open("recording:", connections: 1, driver: driver(server))?
+        let entered = sync.Atomic(false)
+        let timeout = within time.seconds(1) {
+            _ = db.transaction((_: sql.Database): !sql.SqlError {
+                entered.store(true)
+                time.sleep(time.seconds(2))
+            })
+        }
+        assert(entered.load() and timeout.isErr())
+        assert(server.complete.load(), "the rollback got no time of its own")
+        assert(server.closed.load() == 0)
+        assert(time.remaining().isNone())
     })
     assert(result.isOk())
 }
@@ -900,7 +921,7 @@ fn passes(name: &str, program: &str, options: &[&str], tests: &[&str]) {
 
 #[test]
 fn a_rollback_waits_for_its_answer() {
-    passes("sql-rollback", ROLLBACK, &[], &["cancelledWhileItWaits", "fiveSecondsAfterAnError"]);
+    passes("sql-rollback", ROLLBACK, &[], &["cancelledWhileItWaits", "deadlineInCallback", "fiveSecondsAfterAnError"]);
 }
 
 /// In every order of the tasks, as the gap is a few instructions wide.

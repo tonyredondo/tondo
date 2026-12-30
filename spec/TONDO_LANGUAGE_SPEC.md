@@ -4356,9 +4356,11 @@ de `group.wait()` cancelan tareas. La cancelación es cooperativa: la tarea se
 detiene en su siguiente espera, o al instante si ya está esperando. También se
 detiene ante una llamada que trae algo, toma un turno o inicia una tarea bajo un
 límite, aunque esa vez no tuviera que esperar: una lectura, un `receive`, un
-`send` a un canal, un `accept`, un lock. Una tarea ya cancelada no llega a
-hacerla: ni envía, ni recibe, ni lee, ni toma el lock, ni inicia la tarea. Lo
-que dio una llamada que terminó no se pierde: la tarea sigue con ello hasta su
+`send` a un canal, un `accept`, un lock. La tarea no hace esa llamada si ya
+está cancelada o si ya venció el plazo de su `within` (11.17). Por ejemplo,
+aunque una lectura anterior haya traído dos líneas al búfer, si el plazo
+vence entre las dos llamadas, la segunda línea queda para la próxima lectura.
+La tarea conserva lo que le dio la llamada que terminó y sigue con ello hasta su
 siguiente espera o su siguiente llamada de esas, así que el `defer` que lo
 cierra, escrito a continuación, se registra. Si no llega a ninguna, se detiene
 al volver de alguna de las llamadas siguientes a un valor de función o a una
@@ -4646,11 +4648,12 @@ fn profile(id: Int): Profile ! (HttpError | time.TimedOut) {
 }
 ~~~
 
-- Si el bloque termina, `within` vale su valor. Si el plazo vence antes, el
-  bloque se cancela como dice 11.15: se detiene en su siguiente espera, ejecuta
-  sus `defer`, libera lo que tenía y cancela y espera las tareas que le
-  pertenecen, y `within` vale `err(time.TimedOut)`. Un cálculo que no espera no
-  se interrumpe: si termina, aunque sea tarde, vale su valor.
+- Si el bloque termina, `within` vale su valor. Al vencer el plazo, el bloque
+  se detiene en la espera en curso, en la siguiente o antes de la siguiente
+  llamada de las que enumera 11.15, aunque pueda completarse sin esperar.
+  Ejecuta sus `defer`, libera lo que tenía y cancela y espera las tareas que le
+  pertenecen. En ese caso `within` vale `err(time.TimedOut)`. Un cálculo puro
+  que no pide una comprobación puede terminar tarde y dar su valor.
 - Su tipo es `T ! time.TimedOut` para un bloque de tipo `T`, y
   `R ! (E | time.TimedOut)` para uno de tipo `R ! E`, así que `?` pasa
   cualquiera de los dos (15.3).

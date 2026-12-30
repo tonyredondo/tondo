@@ -314,11 +314,20 @@ alive at once, is `within tasks.limit(64) { ... }`, alone or beside a
 deadline as `within time.seconds(5), tasks.limit(64) { ... }`
 ([Tasks](13-tasks.md#at-most-so-many-at-once)).
 
-`within duration { ... }` gives a block a time limit. When the time passes,
-the block's next wait ends, its `defer`s run, the tasks it started are
-cancelled, and the block gives an error. Code that computes without waiting
-is not interrupted: it calls `tasks.checkpoint()` where it may be stopped
+`within duration { ... }` gives a block a time limit. Once the time is up,
+the block stops at a wait or before the next call that takes a value, takes
+a turn or starts a task under a limit. Even a channel that always has a
+message ready cannot keep a receive loop going. The block runs its
+`defer`s, cancels its tasks and gives an error. A loop that only computes
+calls `tasks.checkpoint()` where it may stop
 ([Tasks](13-tasks.md#a-task-that-only-computes)).
+
+Suppose a reader has two lines in its buffer and the deadline passes
+after `readLine()` returns the first. The next call inside the block stops
+before taking the second. Call `readLine()` on the same reader outside
+the block to get it. If you write a reader that builds a record from
+several lines, save each line in the reader before asking for another.
+A local variable in `next()` disappears when the deadline ends the call.
 
 ```tondo
 import std.console

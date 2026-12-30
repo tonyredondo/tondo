@@ -4214,6 +4214,28 @@ test severalWaitsShareADeadline {
     })
 }
 
+test aDeadlineBetweenTwoReadyCalls {
+    testing.withVirtualTime((_) {
+        let (to, from) = channel[Int](2)
+        to.send(1)
+        to.send(2)
+        let took = sync.Atomic(0)
+        let reached = sync.Atomic(false)
+        let limit = time.seconds(5)
+        let done = within limit {
+            took.store(from.receive() ?? 0)
+            time.sleep(limit)
+            reached.store(true)
+            _ = from.receive()
+        }
+        to.close()
+        assert(took.load() == 1, \"the first call was in time\")
+        assert(reached.load(), \"the wait ended exactly at the deadline\")
+        assert(done.isErr(), \"the next call must not begin\")
+        assert(from.receive() == 2, \"the second value was taken\")
+    })
+}
+
 test aTaskStartedInsideHasTheDeadline {
     testing.withVirtualTime((_) {
         let started = time.now()

@@ -24946,3 +24946,35 @@ between them. Blank lines in between disappear so the next run sees the
 same import groups. The opening comment of a file stays at the top even
 when the first import follows immediately. To attach a comment specifically
 to that import, put it on the import's line.
+
+## 2026-12-30 — Ready calls under a deadline
+
+A receive loop can outlive its deadline indefinitely if every receive
+finds a message. The task now checks the nearest applicable deadline
+before taking a value or a turn (language 11.15 and 11.17). It reads the
+clock itself. A timer thread can still be asleep when the task has
+already seen zero time remaining. The coarse clock used at checkpoints
+can also be a tick behind.
+
+The check belongs at the start of the call. A stream of JSON values
+checks once per value, a reader of events once per event. Expiry during
+a wait can still cut that wait. Pure computation keeps its result, and a
+cleanup can still do work that needs no wait.
+
+An open deadline makes other tasks look for one of their own. A count
+keeps this check off the path of ordinary calls in compiled code. Here
+is the cost in user instructions per turn on Linux x86-64 against
+`f531733c3`. Each column is the median of four runs of 200,000 turns
+on one core with one worker, after warming both builds and alternating
+which ran first. The channel holds one item. A round trip sends a
+request to a second task and waits for its reply.
+
+| Turn | Before | With the check |
+| --- | ---: | ---: |
+| Empty `within` | 286 | 292 |
+| Ready send and receive, no deadline | 299 | 301 |
+| Same, another task parked inside a `within` | 300 | 380 |
+| Same, one `within` around the loop | 299 | 627 |
+| Round trip, no deadline | 1,962 | 1,966 |
+| Round trip, one `within` around the loop | 2,662 | 3,070 |
+| Round trip, a `within` on each turn | 2,929 | 3,343 |

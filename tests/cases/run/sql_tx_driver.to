@@ -1,5 +1,5 @@
 // A recording driver counts completions and checks that cleanup gets a
-// new budget when the callback exceeded its own deadline.
+// budget of its own. A timeout in the callback is in the virtual-clock tests.
 import std.sql
 import std.sync
 import std.time
@@ -38,19 +38,22 @@ fn main(): !sql.SqlError {
         }
     }
     let db = sql.open("recording:", connections: 1, driver: driver)?
-    let never = sync.Semaphore(1)
-    let held = never.acquire()
+    // A deadline that passed before the transaction leaves the connection
+    // alone. A later error still rolls back on the same connection.
     let timeout =
         within time.nanoseconds(0) {
             _ = db.transaction(
-                (_: sql.Database): !sql.SqlError {
-                    _ = never.acquire()
-                },
+                (_: sql.Database): !sql.SqlError { panic("entered past the deadline") },
             )
-            1
         }
-    held.release()
     assert(timeout.isErr())
+    assert(seen.get() == ["open"], "{seen.get()}")
+    let aborted = db.transaction(
+        (_: sql.Database): !sql.SqlError {
+            fail sql.SqlError.of(sql.ErrorKind.Other, "stop")
+        },
+    )
+    assert(aborted.isErr())
     assert(seen.get() == ["open", "begin", "rollback"], "{seen.get()}")
     assert(db.queryOne[Int]("again")? == 1)
     assert(time.remaining().isNone())

@@ -810,10 +810,10 @@ cancelled, cleaned up: true
   it is cancelled when it next waits, or where it asks to be
   ([below](#a-task-that-only-computes)).
 - A call that brings something or takes a turn, as a read, a `receive`, a
-  `send` to a channel, an `accept` or a lock, is not made by a task that was
-  cancelled before it, also when it had nothing to wait for, so what it would
-  have brought, a message or a line, stays for the next one that asks. What such
-  a call gave before the cancel stays with the task, which goes on with it to its
+  `send` to a channel, an `accept` or a lock, stops the task before the call
+  if it was cancelled or its deadline passed. This holds even when the call
+  is ready. A message or a line stays for the next caller. The task keeps
+  what a completed call gave it and goes on with it to its
   next wait or its next call of these, or for a bounded number of calls of a
   function value or of a function that may wait. One that only writes
   outward, as `print`, `log`, or `write`, `flush` and `close` of an
@@ -853,12 +853,10 @@ cancelled, cleaned up: true
 
 ## A task that only computes
 
-A cancel lands where a task waits, and so does the deadline of a `within`. A
-computation that never waits gives them no place to land: it runs to its
-end, however long ago it was told to stop. Such code says where it may be
-stopped. `tasks.checkpoint()` stops the task there if it was cancelled or
-its deadline passed, as a wait would, and its `defer`s run; otherwise it
-does nothing.
+A task that does nothing but compute can run to the end even after a
+cancel or a deadline. The program can choose where to stop it. A call to
+`tasks.checkpoint()` stops the task there if it was cancelled or its
+deadline passed, and its `defer`s run. Otherwise the call does nothing.
 
 ```tondo
 import std.console

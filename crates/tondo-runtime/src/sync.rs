@@ -380,7 +380,7 @@ pub unsafe extern "C" fn tondo_rt_sync_lock(object: *mut SyncObject, mode: u8, l
 /// task that must stop does (`stops`): the lock is taken apart.
 #[inline(always)]
 fn watched() -> bool {
-    super::tasks::attended() || super::race::on() || super::lockorder::on()
+    super::tasks::may_stop() || super::race::on() || super::lockorder::on()
 }
 
 /// `tondo_rt_sync_lock` of a lock to read, taken, watched, or in a task that

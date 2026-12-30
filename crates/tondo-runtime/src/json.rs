@@ -164,6 +164,8 @@ struct Reader {
     deepest: usize,
     /// Whether values may follow the first, as `go list -json` writes them.
     several: bool,
+    /// The caller reads each top-level value in a single call.
+    whole: bool,
     /// Where the value of the last event started.
     start: usize,
     /// The block the short texts it gives are pieces of: one allocation
@@ -307,6 +309,7 @@ impl Reader {
             duplicates,
             deepest,
             several: false,
+            whole: false,
             start: 0,
             pieces: None,
         }
@@ -379,7 +382,7 @@ impl Reader {
             crate::io::shares(source.0);
             // A body of a known length says where it ends without another
             // read, and the texts of a short document take a short block.
-            let read = if crate::tasks::refused_if_told() {
+            let read = if crate::tasks::refused_midway() {
                 Err(std::io::ErrorKind::Interrupted.into())
             } else {
                 run(source.0, |s| s.read_into(owned, CHUNK).map(|more| more && !s.ended()))
@@ -774,7 +777,16 @@ impl Reader {
     /// cut does: with an error, at which the library stops the task.
     #[inline]
     fn stops(&self) -> bool {
-        self.source.is_some() && crate::tasks::refused_if_told()
+        if self.source.is_none() {
+            return false;
+        }
+        // Check the exact time before each top-level value of a stream.
+        // Checking the end of a single document still belongs to that read.
+        if self.whole && self.root_seen && (!self.several || !self.frames.is_empty()) {
+            crate::tasks::refused_midway()
+        } else {
+            crate::tasks::refused_if_told()
+        }
     }
 
     /// The same, asked for a piece of a value that a decoder reads. What it had read is
@@ -850,11 +862,12 @@ fn made(held: Option<*mut Str>, source: Option<Source>, duplicates: bool, deepes
     reader_object(Reader::new(input, source, duplicates, deepest))
 }
 
-/// Lets values follow the first one, with or without space between them.
+/// One call reads each value whole. With `several`, more values may follow.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tondo_rt_json_several(object: *mut ReaderObject) {
+pub unsafe extern "C" fn tondo_rt_json_whole(object: *mut ReaderObject, several: u8) {
     if let Some(mut reader) = reader(object) {
-        reader.several = true;
+        reader.whole = true;
+        reader.several = several != 0;
     }
 }
 

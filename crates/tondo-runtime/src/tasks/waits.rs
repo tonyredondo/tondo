@@ -637,7 +637,14 @@ mod tests {
     static ENDS: AtomicBool = AtomicBool::new(false);
 
     /// Between a wait's looking for the deadline that may end it and its timer.
-    pub(super) fn looked_for_its_deadline(task: *mut Task) {
+    pub(super) fn looked_for_its_deadline(task: &mut Task) {
+        // In waits_late the call has begun, but the wait has yet to ask
+        // how much time is left. Let its deadline pass at just this point.
+        if HOLDS.load(Ordering::SeqCst)
+            && let Some(limit) = task.withins.last_mut()
+        {
+            limit.at = deadline_now(task.clock);
+        }
         if ENDS.swap(false, Ordering::SeqCst) {
             ending::is_over(true);
             unsafe { free_from_c(task) };
@@ -766,9 +773,9 @@ mod tests {
             SHARED[2].store(crate::sync::tondo_rt_sync_new(8, 8, None, None) as usize, Ordering::SeqCst);
             let mut value = 0usize;
             let out = (&raw mut value).cast::<u8>();
-            // A wait in a `within` whose time is over as it starts.
+            // The call must be in time or it will never try to wait.
             let late = |index: usize, waits: &mut dyn FnMut() -> bool| {
-                crate::contexts::tondo_rt_within_enter(0);
+                crate::contexts::tondo_rt_within_enter(3_600_000_000_000);
                 let gave = waits();
                 KEPT[index].store(gave && (*current()).told.is_none(), Ordering::SeqCst);
                 crate::contexts::tondo_rt_within_leave();
@@ -820,6 +827,7 @@ mod tests {
         assert_eq!(run_main(waits_late), 0);
         let kept = KEPT.each_ref().map(|kept| kept.load(Ordering::SeqCst));
         eprintln!("each was looked at");
+        assert_eq!(HELD.load(Ordering::SeqCst), 4, "each deadline passed as the wait began");
         assert_eq!(kept, [true; 4], "the value of a receive, that of a select, the lock, the end of a task");
     }
 }
