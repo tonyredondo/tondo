@@ -319,6 +319,7 @@ type Peer = {
 }
 
 /// The library at `path`, which must offer `contract`.
+/// A panic in `@plugin.Export` gives `NotLoaded` with its message.
 pub fn Link.load(path: String, contract: Description): Link ! Error {
     let library = match ffi.Library.open(path) {
         ok(library) => library
@@ -334,19 +335,6 @@ pub fn Link.load(path: String, contract: Description): Link ! Error {
     published("tondo_plugin_contract")?
     published("tondo_plugin_call")?
     published("tondo_plugin_free")?
-    let given =
-        unsafe {
-            let (bytes, length) = (ffi.allocate[Pointer[Byte]](), ffi.allocate[ffi.CSize]())
-            match library.function[DescribeEntry]("tondo_plugin_contract") {
-                ok(entry) => entry.raw()(bytes, length)
-                err(error) => fail Error.NotLoaded("{error}")
-            }
-            let found = ffi.bytes(bytes.read(), Int.wrapping(length.read()))
-            ffi.free(bytes.cast[ffi.Void]())
-            ffi.free(length.cast[ffi.Void]())
-            found
-        }
-    contract.agrees(contractIn(given)?)?
     let exports =
         unsafe {
             match (
@@ -357,6 +345,35 @@ pub fn Link.load(path: String, contract: Description): Link ! Error {
                 _ => fail Error.NotLoaded("`{path}` lost its entries")
             }
         }
+    let (data, size) =
+        unsafe {
+            let entry = match library.function[DescribeEntry]("tondo_plugin_contract") {
+                ok(entry) => entry
+                err(error) => fail Error.NotLoaded("{error}")
+            }
+            let (bytes, length) = (ffi.allocate[Pointer[Byte]](), ffi.allocate[ffi.CSize]())
+            entry.raw()(bytes, length)
+            let found = (bytes.read(), length.read())
+            ffi.free(bytes.cast[ffi.Void]())
+            ffi.free(length.cast[ffi.Void]())
+            found
+        }
+    let given = unsafe { ffi.bytes(data, Int.wrapping(size)) }
+    let actual = match contractIn(given) {
+        ok(description) => description
+        err(bad) => {
+            // Only a library can report a failed export here. The failure
+            // belongs to the caller, unlike a foreign library's contract.
+            let fields = messagepack.decode[Map[String, String]](given) ?? fail bad
+            if fields.length() != 2 or fields.get("kind") != "NotLoaded" {
+                fail bad
+            }
+            let why = fields.get("detail") ?? fail bad
+            unsafe { exports.free.raw()(data, size) }
+            fail Error.NotLoaded(why)
+        }
+    }
+    contract.agrees(actual)?
     Link { contract, way: Way.Library(exports) }
 }
 

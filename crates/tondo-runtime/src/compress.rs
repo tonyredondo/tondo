@@ -3,7 +3,7 @@
 //! streams. Data that is not of the format fails as `InvalidData`.
 
 use super::ArrayHeader;
-use super::io::{Host, Mode, Ready, StreamObject, attempt, retain, run, stream_over, tondo_rt_stream_release};
+use super::io::{Host, Mode, Ready, StreamObject, attempt, retain, run, stream_over, through, tondo_rt_stream_release};
 use super::native::{self, NativeObject};
 use crate::array_items;
 use flate2::Compression;
@@ -173,11 +173,11 @@ impl Inner {
         if data.is_empty() {
             return Ok(());
         }
-        run(self.0, move |s| s.write(&data))
+        through(self.0, move |s| s.write(&data))
     }
 
     fn flush(&self) -> std::io::Result<()> {
-        run(self.0, |s| s.flush())
+        through(self.0, |s| s.flush())
     }
 }
 

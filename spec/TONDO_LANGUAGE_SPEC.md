@@ -4371,7 +4371,14 @@ volver de la primera de esas llamadas, y lo que esta dio se pierde. Una que solo
 escribe hacia fuera, como `print`, `log`, o `write`, `flush` y `close` de un
 `io.Writer` o de una conexión, la detiene solo si tuvo que esperar y la
 cancelación cortó esa espera: así un cálculo que pregunta si está cancelado
-guarda entero lo que tiene. Una función detiene a quien la llama si se detuvo
+guarda entero lo que tiene. Cuando `gzip.writer`, `zstd.writer` o
+`io.multiWriter` pasa lo que ya ha recibido a la entrada de un proceso, la
+cancelación y el plazo esperan a que termine esa escritura o su `flush`,
+también en una grabación. Si el proceso nunca lee ni cierra la entrada, la
+espera puede ser indefinida. Al empezar a terminar el programa (11.11) la
+espera vuelve a ser interrumpible. Esto no afecta a quien escribe directamente
+en la entrada del proceso ni a las esperas de `io.pipe`.
+Una función detiene a quien la llama si se detuvo
 ella, o por esos dos límites. La operación que esperaba no devuelve nada; la
 tarea termina ejecutando sus `defer` y liberando sus valores, y sus propios
 `Join` y grupos pendientes se cancelan también. Un cálculo que no espera ni hace

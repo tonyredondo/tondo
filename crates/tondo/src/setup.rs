@@ -63,6 +63,9 @@ const EDITORS: [Editor; 5] = [
 
 /// Where CI leaves the extension of each build of `main`.
 const REPOSITORY: &str = "tonyredondo/tondo";
+const TRUSTED_RUN: &str = r#".workflow_runs | map(select(.event == "push" and .head_branch == "main"
+    and .head_repository.full_name == "tonyredondo/tondo" and .status == "completed"
+    and .conclusion == "success")) | .[0] | select(. != null) | "\(.id) \(.head_sha)""#;
 
 /// Readies the agents and the editors, saying what it did line by line,
 /// or, with `json`, as `tondo-setup-0.1/1`: the agents and editors readied
@@ -251,37 +254,76 @@ fn find_editor(editor: &Editor, home: &Path) -> Option<PathBuf> {
     })
 }
 
-/// The extension of the latest build of `main` that passed CI, downloaded
-/// into `dir` with GitHub's `gh`.
+/// The extension of the latest canonical push to `main` that passed CI,
+/// downloaded into `dir` with GitHub's `gh` and verified against the commit
+/// and digest that its build recorded.
 fn downloaded(dir: &Path) -> Result<PathBuf, String> {
     let how = "with GitHub's gh signed in, `tondo setup` downloads it; or `npm ci && npm run package` in \
                editors/vscode of Tondo's repository makes one, which `tondo setup --vsix <file>` installs";
     let gh = on_path("gh").ok_or(format!("gh is missing: {how}"))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot write {}: {e}", dir.display()))?;
     let listed = Command::new(&gh)
-        .args(["run", "list", "-R", REPOSITORY, "-b", "main", "-s", "success", "-w", "CI", "-L", "1"])
-        .args(["--json", "databaseId", "-q", ".[0].databaseId"])
+        .args(["api", "-X", "GET"])
+        .arg(format!("repos/{REPOSITORY}/actions/workflows/ci.yml/runs"))
+        .args(["-f", "branch=main", "-f", "event=push", "-f", "status=success", "-f", "per_page=20"])
+        .args(["--jq", TRUSTED_RUN])
         .output()
         .map_err(|e| format!("cannot run gh: {e}"))?;
-    let run = String::from_utf8_lossy(&listed.stdout).trim().to_string();
-    if !listed.status.success() || run.is_empty() {
+    let trusted = String::from_utf8_lossy(&listed.stdout);
+    let mut trusted = trusted.split_whitespace();
+    let (Some(run), Some(commit), None) = (trusted.next(), trusted.next(), trusted.next()) else {
+        return Err(format!("gh cannot list the builds of tondo: {how}"));
+    };
+    if !listed.status.success()
+        || run.is_empty()
+        || !run.bytes().all(|byte| byte.is_ascii_digit())
+        || commit.len() != 40
+        || !commit.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
         return Err(format!("gh cannot list the builds of tondo: {how}"));
     }
     let fetched = Command::new(&gh)
-        .args(["run", "download", &run, "-R", REPOSITORY, "-n", "tondo-vscode", "-D"])
+        .args(["run", "download", run, "-R", REPOSITORY, "-n", "tondo-vscode", "-D"])
         .arg(dir)
         .output()
         .map_err(|e| format!("cannot run gh: {e}"))?;
+    if !fetched.status.success() {
+        return Err(format!("gh cannot download it: {how}"));
+    }
     let vsix = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.path())
         .find(|path| path.extension().is_some_and(|e| e == "vsix"));
-    match vsix {
-        Some(vsix) if fetched.status.success() => Ok(vsix),
-        _ => Err(format!("gh cannot download it: {how}")),
+    let Some(vsix) = vsix else {
+        return Err(format!("gh cannot download it: {how}"));
+    };
+    verify_artifact(&vsix, commit).map_err(|why| format!("gh cannot verify it: {why}; {how}"))?;
+    Ok(vsix)
+}
+
+/// A path beside `artifact`, with `suffix` after its whole name.
+fn sidecar(artifact: &Path, suffix: &str) -> PathBuf {
+    let mut path = artifact.as_os_str().to_os_string();
+    path.push(suffix);
+    path.into()
+}
+
+/// The artifact is the bytes that the selected commit's trusted job recorded.
+fn verify_artifact(artifact: &Path, commit: &str) -> Result<(), String> {
+    let recorded = std::fs::read_to_string(sidecar(artifact, ".commit"))
+        .map_err(|e| format!("the artifact has no source commit: {e}"))?;
+    if recorded.trim() != commit {
+        return Err("the artifact is not bound to the selected source commit".into());
     }
+    let expected = std::fs::read_to_string(sidecar(artifact, ".sha256"))
+        .map_err(|e| format!("the artifact has no SHA-256 digest: {e}"))?;
+    let bytes = std::fs::read(artifact).map_err(|e| format!("cannot read {}: {e}", artifact.display()))?;
+    if expected.trim() != crate::hash::sha256_hex(&bytes) {
+        return Err("the artifact does not match its SHA-256 digest".into());
+    }
+    Ok(())
 }
 
 /// Where a command is on `PATH`.
@@ -291,4 +333,38 @@ fn on_path(command: &str) -> Option<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
         candidate.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TRUSTED_RUN, sidecar, verify_artifact};
+
+    /// Keep the two consumers on the filter exercised by the installer test.
+    #[test]
+    fn setup_and_the_installer_select_the_same_run() {
+        let installer = include_str!("../../../dist/install.sh");
+        let (_, rest) = installer.split_once("--jq '").unwrap();
+        let (filter, _) = rest.split_once('\'').unwrap();
+        assert!(filter.split_whitespace().eq(TRUSTED_RUN.split_whitespace()));
+    }
+
+    #[test]
+    fn an_artifact_has_the_selected_commit_and_digest() {
+        let dir = crate::driver::temporary("setup-artifact");
+        std::fs::create_dir_all(&dir).unwrap();
+        let artifact = dir.join("tondo.vsix");
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        std::fs::write(&artifact, b"extension").unwrap();
+        std::fs::write(sidecar(&artifact, ".commit"), format!("{commit}\n")).unwrap();
+        std::fs::write(sidecar(&artifact, ".sha256"), crate::hash::sha256_hex(b"extension")).unwrap();
+        assert_eq!(verify_artifact(&artifact, commit), Ok(()));
+
+        std::fs::write(&artifact, b"another extension").unwrap();
+        assert!(verify_artifact(&artifact, commit).unwrap_err().contains("does not match"));
+        std::fs::write(&artifact, b"extension").unwrap();
+        assert!(
+            verify_artifact(&artifact, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap_err().contains("not bound")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

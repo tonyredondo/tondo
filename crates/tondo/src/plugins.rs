@@ -278,9 +278,19 @@ fn entries(f: &ast::FnDecl, plugin: &str, sources: &SourceMap) -> Result<String,
     Ok(format!(
         "/// The contract this library offers, `{written}` (14.48).
 pub extern fn tondo_plugin_contract(__bytes: Pointer[Pointer[Byte]], __length: Pointer[__ffi.CSize]) {{
-    let __implementation = {name}()
-    unsafe {{
-        {p}.offer({plugin_type}.contract(), (__method, __given) => {plugin_type}.answer(__implementation, __method, __given), __bytes, __length)
+    match recover {{ {name}() }} {{
+        ok(__implementation) => unsafe {{
+            {p}.offer({plugin_type}.contract(), (__method, __given) => {plugin_type}.answer(__implementation, __method, __given), __bytes, __length)
+        }}
+        err(__panic) => unsafe {{
+            let (_, __payload) = {p}.broken({p}.Error.NotLoaded(__panic.message))
+            let __copy = __ffi.allocate[Byte](__payload.length())
+            for (__index, __byte) in __payload.enumerate() {{
+                __copy.offset(__index).write(__byte)
+            }}
+            __bytes.write(__copy)
+            __length.write(UInt.wrapping(__payload.length()))
+        }}
     }}
 }}
 

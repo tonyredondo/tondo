@@ -77,7 +77,11 @@ fn main() {
   while the program ends. One that only writes outward, as a print, a log line,
   a write, a `flush` or a `close`, stops it only when it had to wait and the
   cancel cut that wait, so a loop that only writes needs a
-  `tasks.checkpoint()`.
+  `tasks.checkpoint()`. When `gzip.writer`, `zstd.writer` or `io.multiWriter`
+  passes bytes to a child's input, cancellation and deadlines wait for that
+  write or flush to finish. If the child never reads or closes its input,
+  this can wait until the program ends. Keep the child reading while you
+  cancel the writer, for example by draining its output in another task.
   A block that ends waits for its own tasks and processes, and there too the
   cancel cuts the wait, ends them and stops the task.
 - A loop that computes without waiting is not interrupted, by a cancel or by

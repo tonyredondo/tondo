@@ -4768,23 +4768,16 @@ mod tests {
     /// when its name resembles more options in a compiler driver's `-Wl` list.
     #[test]
     fn a_shared_library_path_is_one_linker_argument() {
-        let dir =
-            std::env::temp_dir().join(format!("tondo-link,-plugin,other-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = super::temporary("tondo-link,-plugin,other");
+        std::fs::create_dir(&dir).unwrap();
         let library = dir.join("libnative.so");
         std::fs::write(&library, []).unwrap();
         let library = library.display().to_string();
         assert_eq!(
             super::link_arguments("cc", &library).unwrap(),
-            [
-                library,
-                "-Xlinker".into(),
-                "-rpath".into(),
-                "-Xlinker".into(),
-                dir.display().to_string(),
-            ]
+            [library, "-Xlinker".into(), "-rpath".into(), "-Xlinker".into(), dir.display().to_string(),]
         );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The names an archive's member defines for others, and whether its code

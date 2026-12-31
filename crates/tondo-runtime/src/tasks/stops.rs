@@ -22,6 +22,8 @@ pub(crate) enum Block {
     Unwinding,
     /// A function that C called.
     C,
+    /// Passing on a write to a child's pipe (11.15).
+    ChildInput,
 }
 
 impl Block {
@@ -135,14 +137,14 @@ impl Blocks {
     }
 
     /// The innermost block that holds what comes from outside it: the time of a
-    /// cleanup, or a function that C called, unless the program is `over`.
+    /// cleanup, or a call from C or a write to a child until the program ends.
     fn holds(&self, over: bool) -> Option<usize> {
-        let c = if over { None } else { self.0.iter().rposition(|&block| block == Block::C) };
-        self.own_time().max(c)
+        let held = if over { None } else { self.0.iter().rposition(|b| matches!(b, Block::C | Block::ChildInput)) };
+        self.own_time().max(held)
     }
 
-    /// Whether C holds what the time of a cleanup would let through.
-    pub(super) fn held_by_c(&self) -> bool {
+    /// Whether the program's end releases a deadline.
+    pub(super) fn held_until_end(&self) -> bool {
         self.holds(false) != self.holds(true)
     }
 
@@ -323,6 +325,11 @@ pub(crate) fn stop_for(
             Reason::Panic(_) => matches!(place, Place::Wait | Place::Checkpoint),
             _ => over,
         };
+        // The handoff to a child's input holds only cancellation and deadlines.
+        let held = !over && inside.last() == Some(&Block::ChildInput);
+        if held && matches!(reason, Reason::Cancel | Reason::Deadline(_)) {
+            return None;
+        }
         if inside.contains(&Block::C) && !reaches {
             return None;
         }
