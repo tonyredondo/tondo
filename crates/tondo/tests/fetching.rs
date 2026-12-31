@@ -253,6 +253,17 @@ fn every_value_reaches_its_program_as_data() {
         let mut given = 0;
         for run in &fetched {
             programs.insert(run[0].clone());
+            if run[0] == "git" {
+                assert_eq!(
+                    &run[1..3],
+                    ["-c", "http.followRedirects=false"],
+                    "git may follow a redirect: {run:?}"
+                );
+            }
+            if run[0] == "curl" {
+                let redirects = run.iter().position(|argument| argument == "--proto-redir").unwrap();
+                assert_eq!(run[redirects + 1], "=https", "curl may follow a plaintext redirect: {run:?}");
+            }
             for (at, argument) in run.iter().enumerate().skip(1) {
                 // The programs' own paths are below the cache.
                 if values.iter().any(|value| argument.contains(value)) && !argument.contains("/cache/tondo/") {
@@ -266,25 +277,67 @@ fn every_value_reaches_its_program_as_data() {
     assert!(["git", "curl", "tar"].iter().all(|program| programs.contains(*program)), "{programs:?}");
 }
 
-/// A server sends `curl` on to `https://` and `http://` alone.
+/// A plaintext source has an identity trusted before a fetching program
+/// starts: a lock's pin, or a SHA/full commit declared in the manifest.
 #[test]
-fn a_redirect_leads_to_the_web_alone() {
-    use std::io::{Read, Write};
-    let place = Place::new("redirect");
-    let listen = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let (server, elsewhere) = (listen(), listen());
-    let to = format!("ftp://{}/dep.tar.gz", elsewhere.local_addr().unwrap());
-    let url = format!("http://{}/dep.tar.gz", server.local_addr().unwrap());
-    std::thread::spawn(move || {
-        let (mut asked, _) = server.accept().unwrap();
-        let _ = asked.read(&mut [0; 4096]);
-        let answer = format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        asked.write_all(answer.as_bytes()).unwrap();
-    });
-    let (passed, said, _) = place.check(&place.project("project", &format!("{{ url = {} }}", quote(&url)), ""));
-    assert!(!passed && said.contains("`curl` failed"), "{said}");
-    elsewhere.set_nonblocking(true).unwrap();
-    assert!(elsewhere.accept().is_err(), "curl followed it: {said}");
+fn plaintext_dependencies_need_a_preexisting_pin() {
+    let place = Place::new("plaintext");
+    let hash = "0".repeat(64);
+    let commit = "0".repeat(40);
+    let archive = "http://127.0.0.1:1/dep.tar.gz";
+    let repository = "git://127.0.0.1:1/dep";
+    for (name, dependency, pin, expected) in [
+        (
+            "archive",
+            format!("{{ url = {} }}", quote(archive)),
+            "",
+            "needs a SHA-256 before it is fetched",
+        ),
+        (
+            "git",
+            format!("{{ git = {} }}", quote(repository)),
+            "",
+            "needs a full commit before it is fetched",
+        ),
+    ] {
+        let project = place.project(name, &dependency, pin);
+        let (passed, said, started) = place.check(&project);
+        assert!(!passed && started.is_empty(), "{dependency}: started {started:?}, and said {said}");
+        assert!(said.contains(expected), "{dependency}: {said}");
+    }
+    for (name, dependency, lock, cached) in [
+        (
+            "declared-archive",
+            format!("{{ url = {}, sha256 = {hash:?} }}", quote(archive)),
+            String::new(),
+            format!("sha256-{hash}"),
+        ),
+        (
+            "declared-git",
+            format!("{{ git = {}, rev = {commit:?} }}", quote(repository)),
+            String::new(),
+            format!("git-{commit}"),
+        ),
+        (
+            "locked-archive",
+            format!("{{ url = {} }}", quote(archive)),
+            format!("version = 1\n\n[[package]]\nsource = {}\nsha256 = {hash:?}\n", quote(archive)),
+            format!("sha256-{hash}"),
+        ),
+        (
+            "locked-git",
+            format!("{{ git = {} }}", quote(repository)),
+            format!("version = 1\n\n[[package]]\nsource = {}\ncommit = {commit:?}\n", quote(&format!("git+{repository}"))),
+            format!("git-{commit}"),
+        ),
+    ] {
+        let project = place.project(name, &dependency, &lock);
+        let cached = project.join("cache/tondo/deps").join(cached);
+        write(cached.join("tondo.toml"), "[package]\nname = \"dep\"\n");
+        write(cached.join("src/dep.to"), "pub fn one(): Int {\n    1\n}\n");
+        let (passed, said, started) = place.check(&project);
+        assert!(passed && started.is_empty(), "{dependency}: started {started:?}, and said {said}");
+    }
 }
 
 /// An archive whose one entry is a link holds no package: the link may lead

@@ -47,10 +47,14 @@ pub enum Reference {
 /// `ext::` or `s3://`, it gives to a program the address names.
 const REPOSITORIES: [&str; 5] = ["https", "http", "ssh", "git", "file"];
 
-/// The schemes of an archive, and those a server may send `curl` on to: not
-/// `file`, whose files are this machine's.
+/// The schemes of an archive. A redirect may stay on authenticated HTTPS;
+/// it may not introduce a plaintext network hop.
 const ARCHIVES: [&str; 3] = ["https", "http", "file"];
-const REDIRECTS: &str = "=https,http";
+const REDIRECTS: &str = "=https";
+
+/// Git follows no HTTP redirect: unlike `curl`, it has no setting that
+/// allows HTTPS redirects while refusing a downgrade to HTTP.
+const NO_GIT_REDIRECTS: [&str; 2] = ["-c", "http.followRedirects=false"];
 
 /// `text`, the value of `key`, when it can name something to a program; else
 /// what to write, `instead`.
@@ -85,6 +89,12 @@ impl Repository {
         }
         Ok(Repository(address))
     }
+
+    /// Whether reaching this repository crosses a plaintext network.
+    pub fn is_plaintext(&self) -> bool {
+        let (scheme, rest) = scheme(&self.0);
+        rest.starts_with("://") && matches!(scheme, "http" | "git")
+    }
 }
 
 impl Archive {
@@ -97,6 +107,12 @@ impl Archive {
             return Err(refused("url", text, wrong, instead));
         }
         Ok(Archive(address))
+    }
+
+    /// Whether reaching this archive crosses a plaintext network.
+    pub fn is_plaintext(&self) -> bool {
+        let (scheme, rest) = scheme(&self.0);
+        rest.starts_with("://") && scheme.eq_ignore_ascii_case("http")
     }
 
     /// The ending of its last part, as `.zip` or `.gz`, by which `tar` and
@@ -114,6 +130,17 @@ impl Revision {
         let instead =
             "write its name as git has it, as `tag = \"v1.0.0\"`, `branch = \"main\"` or `rev = \"<commit>\"`";
         named(key, text, instead).map(Revision)
+    }
+}
+
+impl Reference {
+    /// A full commit declared as `rev`, which authenticates a plaintext
+    /// repository before it is fetched.
+    pub fn commit(&self) -> Option<Commit> {
+        match self {
+            Reference::Rev(revision) => Commit::new(&revision.0).ok(),
+            _ => None,
+        }
     }
 }
 
@@ -192,7 +219,7 @@ impl Clone {
         if !dir.is_dir() {
             let partial = dir.with_extension(format!("partial{}", std::process::id()));
             let mut clone = Command::new("git");
-            clone.args(["clone", "--quiet", "--bare"]).args(options);
+            clone.args(NO_GIT_REDIRECTS).args(["clone", "--quiet", "--bare"]).args(options);
             run(clone.arg("--").arg(&address.0).arg(&partial))?;
             std::fs::rename(&partial, &dir).map_err(|e| e.to_string())?;
         }
@@ -201,7 +228,7 @@ impl Clone {
 
     fn git(&self, args: &[&'static str]) -> Command {
         let mut command = Command::new("git");
-        command.arg("-C").arg(&self.dir).args(args);
+        command.args(NO_GIT_REDIRECTS).arg("-C").arg(&self.dir).args(args);
         command
     }
 
@@ -328,6 +355,36 @@ mod tests {
         {
             assert!(Repository::new(address).unwrap_err().contains("a program of its own"), "{address}");
         }
+    }
+
+    #[test]
+    fn plaintext_network_addresses_are_distinguished() {
+        for address in ["http://example.com/http", "git://example.com/http"] {
+            assert!(Repository::new(address).unwrap().is_plaintext(), "{address}");
+        }
+        for address in [
+            "https://example.com/http",
+            "ssh://git@example.com/http",
+            "file:///home/me/http",
+            "git@example.com:http",
+            "/home/me/http",
+        ] {
+            assert!(!Repository::new(address).unwrap().is_plaintext(), "{address}");
+        }
+        for address in ["http://example.com/a.tar.gz", "HTTP://example.com/a.tar.gz"] {
+            assert!(Archive::new(address).unwrap().is_plaintext(), "{address}");
+        }
+        for address in ["https://example.com/a.tar.gz", "file:///tmp/a.tar.gz"] {
+            assert!(!Archive::new(address).unwrap().is_plaintext(), "{address}");
+        }
+    }
+
+    #[test]
+    fn only_a_full_revision_is_a_commit_pin() {
+        let full = "0123456789abcdef0123456789abcdef01234567";
+        assert!(Reference::Rev(Revision::new("rev", full).unwrap()).commit().is_some());
+        assert!(Reference::Rev(Revision::new("rev", &full[..8]).unwrap()).commit().is_none());
+        assert!(Reference::Tag(Revision::new("tag", full).unwrap()).commit().is_none());
     }
 
     #[test]
