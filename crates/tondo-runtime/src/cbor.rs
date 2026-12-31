@@ -251,10 +251,35 @@ impl Decoder<'_> {
         }))
     }
 
-    /// A tagged item: dates and times, integers in bytes, or the item.
+    /// A tagged item: dates and times, integers in bytes, or the item. Read
+    /// consecutive tags before their item so their count does not consume the
+    /// native stack. Unknown tags need no entry: they leave the item unchanged.
     fn tagged(&mut self, tag: u64, at: usize) -> Result<Option<Item>, Failure> {
+        let mut tags = Vec::new();
+        if tag <= 3 {
+            tags.push((tag, at));
+        }
+        while self.input.get(self.at).is_some_and(|&head| head >> 5 == 6) {
+            let at = self.at;
+            let head = self.take(1)?[0];
+            let Some(tag) = self.argument(head & 0x1f, at)? else {
+                return self.fail(format!("an integer or tag has an indefinite length (byte {at})"));
+            };
+            if tag <= 3 {
+                tags.push((tag, at));
+            }
+        }
+
+        let mut item = self.item()?;
+        for (tag, at) in tags.into_iter().rev() {
+            item = self.semantic_tag(tag, at, item)?;
+        }
+        Ok(item)
+    }
+
+    fn semantic_tag(&mut self, tag: u64, at: usize, item: Option<Item>) -> Result<Option<Item>, Failure> {
         match tag {
-            0 => match self.item()? {
+            0 => match item {
                 Some(Item::Text(text)) if crate::civil::parse(&text).is_some() => {
                     self.scalar_datetime(text);
                     Ok(None)
@@ -262,7 +287,7 @@ impl Decoder<'_> {
                 _ => self.fail(format!("a date and time (tag 0) is not RFC 3339 text (byte {at})")),
             },
             1 => {
-                let seconds = match self.item()? {
+                let seconds = match item {
                     Some(Item::Int(value)) => (value, 0),
                     Some(Item::Float(value)) if value.is_finite() => {
                         (value.floor() as i64, ((value - value.floor()) * 1e9).round() as u32)
@@ -272,7 +297,7 @@ impl Decoder<'_> {
                 self.scalar_datetime(crate::civil::format(seconds.0, seconds.1));
                 Ok(None)
             }
-            2 | 3 => match self.item()? {
+            2 | 3 => match item {
                 Some(Item::Bytes(bytes)) => {
                     let significant: Vec<u8> = bytes.iter().copied().skip_while(|&b| b == 0).collect();
                     if significant.len() > 16 {
@@ -288,7 +313,7 @@ impl Decoder<'_> {
                 }
                 _ => self.fail(format!("an integer (tag {tag}) is not a byte string (byte {at})")),
             },
-            _ => self.item(),
+            _ => Ok(item),
         }
     }
 
