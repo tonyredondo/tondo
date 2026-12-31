@@ -2425,6 +2425,30 @@ mod tests {
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
 
+    #[test]
+    fn source_references_name_only_files_of_the_build() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let file = "source-not-in-this-build.to";
+        assert!(!root.join(file).exists());
+        let repository = crate::roots::Root {
+            prefix: String::new(),
+            repository: "https://example.invalid/repository".into(),
+            commit: "c".repeat(40),
+            directory: String::new(),
+        };
+        let mut roots = crate::roots::Roots { roots: vec![repository], ..crate::roots::Roots::default() };
+        let mut sources = Vec::new();
+
+        let unrecorded = super::source_of(root, &roots, &mut sources, file, true);
+        assert_eq!(unrecorded, json!({ "name": file }));
+        assert!(sources.is_empty());
+
+        roots.files.insert(file.into(), "recorded hash".into());
+        let recorded = super::source_of(root, &roots, &mut sources, file, true);
+        assert_eq!(recorded["sourceReference"], 1);
+        assert_eq!(sources, vec![file.to_string()]);
+    }
+
     /// A debugger shows the report of a panic of a test, whatever it holds, and not the
     /// number and the data that come with it for `tondo test`.
     #[test]
