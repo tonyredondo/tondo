@@ -98,14 +98,12 @@ pub unsafe extern "C" fn tondo_rt_crypto_pbkdf2(
     region: *mut crate::regions::Region,
 ) -> *mut ArrayHeader {
     let iterations = NonZeroU32::new(iterations.clamp(1, u32::MAX as i64) as u32).expect("at least one");
-    let mut out = vec![0; length.max(0) as usize];
-    pbkdf2::derive(
-        pbkdf2::PBKDF2_HMAC_SHA256,
-        iterations,
-        unsafe { array_items::<u8>(salt) },
-        unsafe { array_items::<u8>(password) },
-        &mut out,
-    );
+    let (salt, password) = (unsafe { array_items::<u8>(salt) }, unsafe { array_items::<u8>(password) });
+    let out = crate::io::host(false, || {
+        let mut out = vec![0; length.max(0) as usize];
+        pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, iterations, salt, password, &mut out);
+        out
+    });
     crate::arrays::byte_array_in(region, &out)
 }
 

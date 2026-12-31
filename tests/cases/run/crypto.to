@@ -52,6 +52,15 @@ fn main(): !crypto.CryptoError {
             "{crypto.verifyPassword("secret", other)} {crypto.verifyPassword("wrong", other)}",
         )
     }
+    // Every imported PBKDF2 form refuses work above the verification policy.
+    let tooExpensive = [
+        "$pbkdf2-sha256$10000001$c2FsdHNhbHQxMjM0NTY3OA$rCTtRmpCUY5thsk.GFPeesq03Ucv6DZWS5NlZ5UE4k8",
+        "$pbkdf2-sha256$i=10000001,l=32$c2FsdHNhbHQxMjM0NTY3OA$rCTtRmpCUY5thsk+GFPeesq03Ucv6DZWS5NlZ5UE4k8",
+        "pbkdf2_sha256$10000001$abcdefgh12345678$iSouByRJj4QG7OChB0ckhqA1aUfMMZWjqoYctyxOCXs=",
+    ]
+    for other in tooExpensive {
+        console.println("{crypto.verifyPassword("secret", other)}")
+    }
     let bcrypt = "$2a$05$CCCCCCCCCCCCCCCCCCCCC.E5YPO9kmyuRGyh0XouQYb4YMJKvyOeW"
     console.println(
         "{crypto.verifyPassword("U*U", bcrypt)} {crypto.verifyPassword("U*V", bcrypt)} {crypto.verifyPassword("x", "plain")}",
@@ -182,6 +191,9 @@ U5n3h0U1OtPETFxbgfVc+NIhIGQvjCLiE2AxLFMVWOA=
 // expect-stdout: true false
 // expect-stdout: true false
 // expect-stdout: true false
+// expect-stdout: false
+// expect-stdout: false
+// expect-stdout: false
 // expect-stdout: true false false
 // expect-stdout: 33 hello true true
 // expect-stdout: 33 hello true true

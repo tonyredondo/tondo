@@ -74,7 +74,7 @@ pub fn hashPassword(password: String): String {
 /// of `hashPassword`, Argon2's of other programs, bcrypt's (`$2b$...`), and
 /// PBKDF2 with SHA-256 as PHC and passlib (`$pbkdf2-sha256$...`) and Django
 /// (`pbkdf2_sha256$...`) write it, so that the users of another program
-/// keep their passwords.
+/// keep their passwords. It refuses PBKDF2 hashes above 10,000,000 iterations.
 pub fn verifyPassword(password: String, hash: String): Bool {
     if hash.startsWith("$argon2") or hash.startsWith("$2") {
         return codecNative.verifyPassword(password, hash)
@@ -102,9 +102,13 @@ fn pbkdf2Matches(password: String, iterations: String, salt: String, digest: Str
     pbkdf2Is(password, iterations, read(salt), read(digest))
 }
 
+// An imported hash is data, not permission to occupy a worker without bound.
+// This is the ceiling used for a PostgreSQL server's SCRAM challenge too.
+const MostPasswordHashIterations: Int = 10_000_000
+
 fn pbkdf2Is(password: String, iterations: String, salt: Array[Byte], expected: Array[Byte]): Bool {
     match Int.parse(iterations) {
-        ok(rounds) if rounds > 0 and not expected.isEmpty() => {
+        ok(rounds) if rounds > 0 and rounds <= MostPasswordHashIterations and not expected.isEmpty() => {
             equalSecrets(pbkdf2(password.bytes(), salt, rounds, expected.length()), expected)
         }
         _ => false

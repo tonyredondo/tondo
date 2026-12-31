@@ -58,7 +58,7 @@ Whether `password` is the one `hash` was made from. It reads the hashes
 of `hashPassword`, Argon2's of other programs, bcrypt's (`$2b$...`), and
 PBKDF2 with SHA-256 as PHC and passlib (`$pbkdf2-sha256$...`) and Django
 (`pbkdf2_sha256$...`) write it, so that the users of another program
-keep their passwords.
+keep their passwords. It refuses PBKDF2 hashes above 10,000,000 iterations.
 
 #### hkdf
 
