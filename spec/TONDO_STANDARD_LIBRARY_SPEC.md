@@ -5044,7 +5044,7 @@ pub enum HttpError {
 
 pub type Client
 pub type ClientLimits = { maxBodyBytes: Int }
-pub const ClientLimits.Default: ClientLimits                // 2 GiB
+pub const ClientLimits.Default: ClientLimits                // 64 MiB
 pub fn Client(baseUrl: String = "", headers: Map[String, String] = [:],
     timeout: time.Duration? = none, connectTimeout: time.Duration? = none,
     redirects: Int = 10, trust: String? = none, socket: String? = none, cookies: Bool = false,

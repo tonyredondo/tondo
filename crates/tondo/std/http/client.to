@@ -399,7 +399,7 @@ pub type Client = {
 /// import std.console
 /// import std.http
 ///
-/// let web = http.Client(limits: http.ClientLimits.Default with { maxBodyBytes: 64 * 1024 * 1024 })
+/// let web = http.Client(limits: http.ClientLimits.Default with { maxBodyBytes: 16 * 1024 * 1024 })
 /// match web.get("https://example.com/") {
 ///     ok(page) => console.println("{page.text()?.length()} characters")
 ///     err(error) => console.println("{error}")
@@ -409,8 +409,8 @@ pub type ClientLimits = {
     maxBodyBytes: Int
 }
 
-/// Up to 2 GiB of body read whole.
-pub const ClientLimits.Default: ClientLimits = ClientLimits { maxBodyBytes: 2 * 1024 * 1024 * 1024 }
+/// Up to 64 MiB of body read whole.
+pub const ClientLimits.Default: ClientLimits = ClientLimits { maxBodyBytes: 64 * 1024 * 1024 }
 
 /// A request a client sends, as its hooks see it (`Client.use`): its
 /// method, its final URL, with the client's base and the query, its

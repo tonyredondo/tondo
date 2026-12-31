@@ -606,8 +606,8 @@ fn main() {
   `limits: io.IoLimits.Default with { maxLineBytes: … }`".
 - A server, `app.listen(limits: http.ServerLimits.Default with { ... })`: a
   body of 10 MiB, a head of 64 KiB, 30 seconds for each to arrive. A
-  client, `http.Client(limits: http.ClientLimits.Default with { ... })`: 2
-  GiB of a response read whole. `request.limitBody(bytes)` and
+  client, `http.Client(limits: http.ClientLimits.Default with { ... })`: 64
+  MiB of a response read whole. `request.limitBody(bytes)` and
   `response.limitBody(bytes)` change one.
 - `readLine(limits: io.IoLimits...)` of a reader, a file and a stream: a
   line of 1 MiB. The line stays to be read: the same call with a larger

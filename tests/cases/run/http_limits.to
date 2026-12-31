@@ -115,7 +115,7 @@ fn main(): !(http.HttpError | fs.FsError) {
 // expect-stdout: on the wire, under 8 KiB: true
 // expect-stdout: bomb 1048576: the body of the response is larger than 1 MiB, the most `ClientLimits.maxBodyBytes` allows: raise it with `limits: http.ClientLimits.Default with { maxBodyBytes: … }`, or for one response with `response.limitBody(bytes)`
 // expect-stdout: raised for one: 5242880
-// expect-stdout: by default: 2147483648
+// expect-stdout: by default: 67108864
 // expect-stdout: text: the body of the response is larger than 2000 bytes, the most `ClientLimits.maxBodyBytes` allows: raise it with `limits: http.ClientLimits.Default with { maxBodyBytes: … }`, or for one response with `response.limitBody(bytes)`
 // expect-stdout: json: the body of the response is larger than 2000 bytes, the most `ClientLimits.maxBodyBytes` allows: raise it with `limits: http.ClientLimits.Default with { maxBodyBytes: … }`, or for one response with `response.limitBody(bytes)`
 // expect-stdout: a stream: 3000

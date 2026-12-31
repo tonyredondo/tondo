@@ -254,10 +254,10 @@ The [`todo-api`](../../examples/todo-api) example is a whole service, the
 #### ClientLimits.Default
 
 ```tondo
-pub const ClientLimits.Default: ClientLimits = ClientLimits { maxBodyBytes: 2 * 1024 * 1024 * 1024 }
+pub const ClientLimits.Default: ClientLimits = ClientLimits { maxBodyBytes: 64 * 1024 * 1024 }
 ```
 
-Up to 2 GiB of body read whole.
+Up to 64 MiB of body read whole.
 
 #### get
 
@@ -1030,7 +1030,7 @@ with no bound; `Response.limitBody` changes it for one response.
 import std.console
 import std.http
 
-let web = http.Client(limits: http.ClientLimits.Default with { maxBodyBytes: 64 * 1024 * 1024 })
+let web = http.Client(limits: http.ClientLimits.Default with { maxBodyBytes: 16 * 1024 * 1024 })
 match web.get("https://example.com/") {
     ok(page) => console.println("{page.text()?.length()} characters")
     err(error) => console.println("{error}")
