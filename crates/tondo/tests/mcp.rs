@@ -625,13 +625,23 @@ fn profiles_for_agents() {
 fn setup_readies_the_agents() {
     let dir = project("mcp_setup", &[]);
     let (home, commands) = (dir.join("home"), dir.join("commands"));
+    let commit = "0123456789abcdef0123456789abcdef01234567";
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&commands).unwrap();
     let editors = ["code", "code-insiders", "cursor", "codium", "windsurf"];
     for command in ["claude", "codex", "gh"].iter().chain(&editors) {
         let mut script = format!("#!/bin/sh\necho \"{command} $*\" >> {}\n", dir.join("calls").display());
         if *command == "gh" {
-            script += "case $2 in\nlist) echo 42 ;;\ndownload) for a; do [ \"$p\" = -D ] && : > \"$a/tondo-0.1.0.vsix\"; p=$a; done ;;\nesac\n";
+            script += &format!(
+                "case $1 in\n\
+                 api) echo '42 {commit}' ;;\n\
+                 run) for a; do [ \"$p\" = -D ] && dir=$a; p=$a; done\n\
+                      : > \"$dir/tondo-0.1.0.vsix\"\n\
+                      printf '%s\\n' '{commit}' > \"$dir/tondo-0.1.0.vsix.commit\"\n\
+                      printf '%s\\n' 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' \
+                        > \"$dir/tondo-0.1.0.vsix.sha256\" ;;\n\
+                 esac\n"
+            );
         }
         common::script(&commands.join(command), &script);
     }
@@ -656,6 +666,12 @@ fn setup_readies_the_agents() {
     let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
     assert!(calls.contains(&format!("claude mcp add --scope user tondo -- {} mcp\n", tondo.display())), "{calls}");
     assert!(calls.contains(&format!("codex mcp add tondo -- {} mcp\n", tondo.display())), "{calls}");
+    assert!(
+        calls.contains("gh api -X GET repos/tonyredondo/tondo/actions/workflows/ci.yml/runs -f branch=main \
+                        -f event=push -f status=success"),
+        "{calls}"
+    );
+    assert!(calls.contains(".head_repository.full_name == \"tonyredondo/tondo\""), "{calls}");
     assert!(calls.contains("gh run download 42 -R tonyredondo/tondo -n tondo-vscode -D "), "{calls}");
     for editor in editors {
         let installed = calls.lines().find(|line| line.starts_with(&format!("{editor} --install-extension "))).unwrap();

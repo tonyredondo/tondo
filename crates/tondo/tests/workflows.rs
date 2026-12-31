@@ -501,6 +501,47 @@ fn jobs(text: &str) -> Vec<(&str, Vec<&str>)> {
     found
 }
 
+/// Artifacts that an installer accepts come only from this repository's
+/// pushes to main. Pull requests keep differently named artifacts for CI,
+/// and every installable payload carries its source commit and digest.
+#[test]
+fn installable_artifacts_are_only_from_canonical_pushes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    let jobs = jobs(&workflow);
+    let trusted = "github.event_name == 'push' && github.repository == 'tonyredondo/tondo' \
+                   && github.ref == 'refs/heads/main'";
+    for (job, untrusted) in [
+        ("package", "untrusted-tondo-{0}"),
+        ("package-musl", "untrusted-tondo-{0}"),
+        ("vscode", "untrusted-tondo-vscode"),
+    ] {
+        let lines = &jobs.iter().find(|(name, _)| *name == job).unwrap().1;
+        let artifact = lines.iter().find(|line| line.contains(untrusted)).unwrap();
+        assert!(artifact.contains(trusted), "`{job}`: {artifact}");
+        assert!(
+            lines.iter().any(|line| line.trim().ends_with(".commit")),
+            "`{job}` records its source commit"
+        );
+        assert!(lines.iter().any(|line| line.trim().ends_with(".sha256")), "`{job}` records its digest");
+    }
+    let floor = &jobs.iter().find(|(name, _)| *name == "floor").unwrap().1;
+    let pattern = floor.iter().find(|line| line.contains("untrusted-tondo-{0}-linux-*")).unwrap();
+    assert!(pattern.contains(trusted), "`floor`: {pattern}");
+
+    let installer = std::fs::read_to_string(root.join("dist/install.sh")).unwrap();
+    for required in [
+        "-f branch=main -f event=push -f status=success",
+        ".head_repository.full_name == \"tonyredondo/tondo\"",
+        ".status == \"completed\"",
+        ".conclusion == \"success\"",
+        "[ \"$recorded\" = \"$commit\" ]",
+        "[ \"$actual\" = \"$expected\" ]",
+    ] {
+        assert!(installer.contains(required), "dist/install.sh keeps `{required}`");
+    }
+}
+
 /// A push to main leaves out the jobs that `tested.sh` says passed on its
 /// branch, and those alone: each asks for its own answer, runs when there is
 /// none, and no other job has a condition, or what main needs would not come.

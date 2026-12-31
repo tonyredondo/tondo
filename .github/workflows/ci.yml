@@ -24,8 +24,9 @@ env:
 
 # The tests of each platform, and beside them the `tondo` built for each,
 # packed as an artifact: dist/tondo-<target>.tar.gz. dist/install.sh takes
-# a pack only from a run of main where every job passed, those that `tested`
-# leaves out in the run of the same commit on its branch.
+# a pack only from a canonical push to main where every job passed, whose
+# artifact records that commit and the pack's SHA-256. Pull requests keep
+# their packs for the tests below under names that no installer accepts.
 jobs:
   # Which jobs passed already on the commit of a push to main, in its branch's
   # run. Those that always run give what that run cannot: the packs, signed on
@@ -327,10 +328,18 @@ jobs:
           save: true
       # The way in that the README and AGENTS.md give.
       - run: sh dist/install.sh "$RUNNER_TEMP/bin"
+      - name: Record the pack's source and digest
+        run: |
+          pack=dist/tondo-${{ matrix.target }}.tar.gz
+          printf '%s\n' "$GITHUB_SHA" > "$pack.commit"
+          shasum -a 256 "$pack" | cut -d ' ' -f 1 > "$pack.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: tondo-${{ matrix.target }}
-          path: dist/tondo-${{ matrix.target }}.tar.gz
+          name: ${{ github.event_name == 'push' && github.repository == 'tonyredondo/tondo' && github.ref == 'refs/heads/main' && format('tondo-{0}', matrix.target) || format('untrusted-tondo-{0}', matrix.target) }}
+          path: |
+            dist/tondo-${{ matrix.target }}.tar.gz
+            dist/tondo-${{ matrix.target }}.tar.gz.commit
+            dist/tondo-${{ matrix.target }}.tar.gz.sha256
           if-no-files-found: error
 
   # `--target` for the other architecture: its `tondo`, built across with
@@ -503,10 +512,18 @@ jobs:
         with:
           label: alpine-${{ matrix.target }}
           save: true
+      - name: Record the pack's source and digest
+        run: |
+          pack=dist/tondo-${{ matrix.target }}.tar.gz
+          printf '%s\n' "$GITHUB_SHA" > "$pack.commit"
+          shasum -a 256 "$pack" | cut -d ' ' -f 1 > "$pack.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: tondo-${{ matrix.target }}
-          path: dist/tondo-${{ matrix.target }}.tar.gz
+          name: ${{ github.event_name == 'push' && github.repository == 'tonyredondo/tondo' && github.ref == 'refs/heads/main' && format('tondo-{0}', matrix.target) || format('untrusted-tondo-{0}', matrix.target) }}
+          path: |
+            dist/tondo-${{ matrix.target }}.tar.gz
+            dist/tondo-${{ matrix.target }}.tar.gz.commit
+            dist/tondo-${{ matrix.target }}.tar.gz.sha256
           if-no-files-found: error
 
   # What is published, on the oldest systems it says it runs on.
@@ -525,7 +542,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: tondo-${{ matrix.arch }}-linux-*
+          pattern: ${{ github.event_name == 'push' && github.repository == 'tonyredondo/tondo' && github.ref == 'refs/heads/main' && format('tondo-{0}-linux-*', matrix.arch) || format('untrusted-tondo-{0}-linux-*', matrix.arch) }}
           path: built
           merge-multiple: true
       - run: .github/scripts/floor.sh ${{ matrix.arch }} built
@@ -600,8 +617,17 @@ jobs:
       - run: nvim --headless --clean -l testing/editors/neovim.lua target/debug/tondo
         working-directory: .
       - run: npm run package
+      - name: Record the extension's source and digest
+        run: |
+          set -- *.vsix
+          [ "$#" = 1 ]
+          printf '%s\n' "$GITHUB_SHA" > "$1.commit"
+          shasum -a 256 "$1" | cut -d ' ' -f 1 > "$1.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: tondo-vscode
-          path: editors/vscode/*.vsix
+          name: ${{ github.event_name == 'push' && github.repository == 'tonyredondo/tondo' && github.ref == 'refs/heads/main' && 'tondo-vscode' || 'untrusted-tondo-vscode' }}
+          path: |
+            editors/vscode/*.vsix
+            editors/vscode/*.vsix.commit
+            editors/vscode/*.vsix.sha256
           if-no-files-found: error
