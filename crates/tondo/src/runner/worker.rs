@@ -418,7 +418,11 @@ fn worker(
     // Its own process group, so that a timeout ends what it started too.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let Some(child) = interrupt::start(&mut command) else { return Ok(()) };
+    let authentication = crate::observe::authenticates(&mut command)
+        .map_err(|e| format!("cannot authenticate {}: {e}", executable.display()))?;
+    let child = interrupt::start(&mut command);
+    drop(authentication);
+    let Some(child) = child else { return Ok(()) };
     let mut child = child.map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
     let (events, received) = mpsc::channel();
     let state = Arc::new(AtomicU8::new(RUNS));

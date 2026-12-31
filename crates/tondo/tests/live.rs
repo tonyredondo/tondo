@@ -1750,7 +1750,9 @@ struct Tool(BufReader<std::os::unix::net::UnixStream>);
 impl Tool {
     fn of(server: &Running) -> Tool {
         let sockets = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() }));
-        Tool(BufReader::new(std::os::unix::net::UnixStream::connect(sockets.join(server.pid())).unwrap()))
+        let mut stream = std::os::unix::net::UnixStream::connect(sockets.join(server.pid())).unwrap();
+        common::authenticate_diagnostics(&mut stream);
+        Tool(BufReader::new(stream))
     }
 
     fn ask(&mut self, line: &str) -> serde_json::Value {

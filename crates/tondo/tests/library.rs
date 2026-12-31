@@ -2433,6 +2433,7 @@ fn a_library_ends_whatever_became_of_its_tools_socket() {
         let answered = || {
             let mut tool = std::os::unix::net::UnixStream::connect(&socket).ok()?;
             tool.set_read_timeout(Some(common::CAP)).unwrap();
+            common::authenticate_diagnostics(&mut tool);
             tool.write_all(b"info\n").ok()?;
             (tool.read(&mut [0]).ok()? == 1).then_some(())
         };

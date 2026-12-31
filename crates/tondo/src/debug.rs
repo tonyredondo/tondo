@@ -496,7 +496,8 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
             let plan = crate::driver::temporary("debug-plan");
             std::fs::write(&plan, node.to_string()).map_err(|e| format!("cannot write {}: {e}", plan.display()))?;
             let mut child = starting(|| {
-                let child = std::process::Command::new(&executable)
+                let mut command = std::process::Command::new(&executable);
+                command
                     .env("TONDO_DEBUG", "1")
                     .env("TONDO_LIVE_HOLD", "1")
                     .env("TONDO_TEST_PLAN", &plan)
@@ -505,8 +506,8 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped())
-                    .process_group(0)
-                    .spawn();
+                    .process_group(0);
+                let child = crate::observe::spawn(&mut command);
                 child.inspect(|child| own(-(child.id() as i32)))
             })
             .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
@@ -519,13 +520,14 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
             // Its own process group, so that Ctrl-C pauses it instead of
             // ending it; and no input, which the debugger reads.
             let child = starting(|| {
-                let child = std::process::Command::new(&executable)
+                let mut command = std::process::Command::new(&executable);
+                command
                     .args(&arguments)
                     .env("TONDO_DEBUG", "1")
                     .env("TONDO_LIVE_HOLD", "1")
                     .stdin(std::process::Stdio::null())
-                    .process_group(0)
-                    .spawn();
+                    .process_group(0);
+                let child = crate::observe::spawn(&mut command);
                 child.inspect(|child| own(-(child.id() as i32)))
             })
             .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
@@ -547,7 +549,8 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
                 command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
             }
             let mut child = starting(|| {
-                let child = command.stdin(std::process::Stdio::null()).process_group(0).spawn();
+                command.stdin(std::process::Stdio::null()).process_group(0);
+                let child = crate::observe::spawn(&mut command);
                 child.inspect(|child| own(-(child.id() as i32)))
             })
             .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
@@ -1245,8 +1248,8 @@ impl Replaying {
                         .stdin(std::process::Stdio::null())
                         .stdout(output())
                         .stderr(errors())
-                        .process_group(0)
-                        .spawn()
+                        .process_group(0);
+                    crate::observe::spawn(&mut command)
                         .inspect(|child| own(-(child.id() as i32)))
                 })
                 .map_err(|e| format!("cannot start {}: {e}", executable.display()))?,

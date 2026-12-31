@@ -1150,12 +1150,12 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
         // A recorded run, again (`tondo debug --replay`).
         use std::os::unix::process::CommandExt;
         let (executable, mut command) = crate::debug::replayed(dir)?;
-        let child = command
+        command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .process_group(0)
-            .spawn()
+            .process_group(0);
+        let child = crate::observe::spawn(&mut command)
             .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
         crate::debug::own(-(child.id() as i32));
         let (program, running) = reached(&executable, Running::Started(child), Whose::Built)?;
@@ -1220,7 +1220,7 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
             }
         }
         command.envs(variables);
-        let child = command
+        command
             .args(&arguments)
             .current_dir(&root)
             .env("TONDO_DEBUG", "1")
@@ -1228,8 +1228,8 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .process_group(0)
-            .spawn()
+            .process_group(0);
+        let child = crate::observe::spawn(&mut command)
             .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
         crate::debug::own(-(child.id() as i32));
         let (program, running) = reached(&executable, Running::Started(child), whose)?;

@@ -1629,6 +1629,21 @@ functions lay, whenever one of them changed; each now starts a cache
 line, which costs an executable 8 KB, and that program takes 147 ms
 whatever its layout.
 
+## 2026-12-30 — A capability authenticates diagnostics sessions
+
+The mode and owner of the diagnostics socket keep other Unix users out, but
+do not distinguish programs of different trust under one user. Every
+connection now presents a random 256-bit capability before the runtime
+dispatches even a read-only request. Independent `observe` and `control`
+capabilities keep process listing and counters from granting inspection,
+debugging or mutation. `tondo` creates and inherits both for a program it
+starts; a separately started program and its tools receive them through an
+inherited descriptor whose number alone is in `TONDO_DIAGNOSTICS_FD`. A relay
+receives only the capability its command needs inside the already protected
+standard-input channel, not in its command line or environment. A missing or
+malformed value is replaced with an unguessable value rather than making the
+socket unauthenticated.
+
 ## 2026-10-24 — Traces of running programs (H13, second part)
 
 While a tool traces it, the runtime records each run of a task on its

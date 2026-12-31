@@ -138,6 +138,39 @@ fn ps_and_counters() {
     let mut line = String::new();
     BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
     assert_eq!(line, "ready\n");
+
+    // Merely sharing the program's user no longer grants debugger authority.
+    let socket = std::env::temp_dir()
+        .join(format!("tondo-{}", unsafe { libc::geteuid() }))
+        .join(child.id().to_string());
+    let mut intruder = until("the program's socket", || std::os::unix::net::UnixStream::connect(&socket).ok());
+    intruder.write_all(b"debug\n").unwrap();
+    let mut refused = String::new();
+    BufReader::new(intruder).read_line(&mut refused).unwrap();
+    assert_eq!(refused, "{\"error\":\"diagnostics authentication failed\"}\n");
+
+    let mut guessed = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    guessed
+        .write_all(
+            b"authenticate control 0000000000000000000000000000000000000000000000000000000000000000\ndebug\n",
+        )
+        .unwrap();
+    let mut refused = String::new();
+    BufReader::new(guessed).read_line(&mut refused).unwrap();
+    assert_eq!(refused, "{\"error\":\"diagnostics authentication failed\"}\n");
+
+    // The capability used by ps and counters cannot become a debugger.
+    let mut observer = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    common::observe_diagnostics(&mut observer);
+    observer.write_all(b"info\ndebug\n").unwrap();
+    let mut observer = BufReader::new(observer);
+    let mut info = String::new();
+    observer.read_line(&mut info).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&info).unwrap()["pid"], child.id());
+    let mut refused = String::new();
+    observer.read_line(&mut refused).unwrap();
+    assert_eq!(refused, "{\"error\":\"diagnostics capability does not authorize this command\"}\n");
+
     assert!(listed(child.id()));
 
     // By name, as one program has it.
@@ -11300,7 +11333,12 @@ fn main(): !io.IoError {
         assert_eq!(says.next().as_deref(), Some("here"));
         let mut found = std::fs::read_dir(&sockets).unwrap().map(|entry| entry.unwrap().path());
         let socket = found.next().unwrap().join(app.id().to_string());
-        let tool = UnixStream::connect(&socket).unwrap();
+        let connected = || {
+            let mut tool = UnixStream::connect(&socket).unwrap();
+            common::authenticate_diagnostics(&mut tool);
+            tool
+        };
+        let tool = connected();
         assert!(asks(&tool, first).is_some_and(|answer| !answer.contains("error")), "{first}");
         writeln!(input).unwrap();
         assert_eq!(says.next().as_deref(), Some("closed"), "{first}");
@@ -11314,7 +11352,10 @@ fn main(): !io.IoError {
                 app.stderr.take().unwrap().read_to_string(&mut said).unwrap();
                 panic!("{first}: the program ended, {status}: {said}");
             }
-            let tool = UnixStream::connect(&socket);
+            let tool = UnixStream::connect(&socket).map(|mut tool| {
+                common::authenticate_diagnostics(&mut tool);
+                tool
+            });
             let answer = tool.as_ref().ok().and_then(|tool| asks(tool, "info"));
             assert!(answer.is_some() || since.elapsed() < CAP, "{first}: no tool reaches the program again: {tool:?}");
             answer
@@ -14716,6 +14757,7 @@ fn a_trace_that_the_program_let_go_ends() {
     let ran = |name: &str, first: &str, then: &str, stop: &str, command: &[&str]| {
         let answers = format!(
             r#"{first}
+read -r authentication
 echo '{{"relay":7}}'
 while read -r asked; do
     case $asked in
@@ -14986,6 +15028,7 @@ fn a_tool_whose_connection_ended_does_not_say_that_the_program_did() {
         let script = format!(
             r#"cd "$(dirname "$0")"
 [ -e {name}.lost ] && {{ {again}; }}
+read -r authentication
 echo '{{"relay":7,"here":{here}}}'
 while read -r asked; do
     [ "$asked" = info ] || {{ : > {name}.lost; exit; }}
@@ -15428,7 +15471,9 @@ fn a_busy_programs_trace_goes_in_pieces() {
     let socket = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() }));
     let socket = socket.join(program.id().to_string());
     let connected = || until("the program's socket", || UnixStream::connect(&socket).ok());
-    let (tracer, mut other) = (connected(), connected());
+    let (mut tracer, mut other) = (connected(), connected());
+    common::authenticate_diagnostics(&mut tracer);
+    common::authenticate_diagnostics(&mut other);
     let mut asks = tracer.try_clone().unwrap();
     asks.write_all(b"trace\n").unwrap();
     // The events of each piece, and whether the end came.
@@ -15853,13 +15898,21 @@ fn a_replays_copy_stays_as_other_tools_come_and_go() {
     let forked = ask(&copy, &format!("resume {} {}", u64::MAX, std::process::id()));
     let (pid, tick) = forked.trim().split_once(' ').unwrap();
     let replay = user.join(pid);
-    let first = common::until("the replay the copy forked", || UnixStream::connect(&replay).ok());
+    let mut first = common::until("the replay the copy forked", || UnixStream::connect(&replay).ok());
+    common::authenticate_diagnostics(&mut first);
     let mut tools = vec![first];
-    tools.extend((0..3).map(|_| UnixStream::connect(&replay).unwrap()));
+    tools.extend((0..3).map(|_| {
+        let mut tool = UnixStream::connect(&replay).unwrap();
+        common::authenticate_diagnostics(&mut tool);
+        tool
+    }));
     tools.iter().for_each(|tool| assert!(ask(tool, "info").contains("\"pid\""), "info"));
     drop(tools);
     // It hears that they left before it answers one that came later.
-    let debugger = UnixStream::connect(&replay);
+    let debugger = UnixStream::connect(&replay).map(|mut debugger| {
+        common::authenticate_diagnostics(&mut debugger);
+        debugger
+    });
     let asked = |line| debugger.as_ref().map_or_else(|e| e.to_string(), |debugger| ask(debugger, line));
     let answers = ["debug", "tick", "snapshot"].map(asked);
     unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
@@ -15926,8 +15979,9 @@ fn what_a_tool_asks_at_the_start_of_a_replay_does_not_end_it() {
         if let Some(request) = request {
             let mut tool = common::until("the replay's socket", || {
                 let mut found = std::fs::read_dir(&user).ok()?.flatten().map(|entry| entry.path());
-                found.find_map(|path| UnixStream::connect(path).ok())
+                found.find(|path| path.extension().is_none()).and_then(|path| UnixStream::connect(path).ok())
             });
+            common::authenticate_diagnostics(&mut tool);
             std::io::Write::write_all(&mut tool, format!("{request}\n").as_bytes()).unwrap();
             let mut answer = String::new();
             BufReader::new(tool).read_line(&mut answer).unwrap();
@@ -19686,6 +19740,7 @@ fn a_signal_before_main_asks_for_a_dump() {
     let pid = child.id().to_string();
     let socket = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() })).join(&pid);
     let mut tool = until("the program's socket", || std::os::unix::net::UnixStream::connect(&socket).ok());
+    common::authenticate_diagnostics(&mut tool);
     assert!(common::command("kill").args(["-QUIT", &pid]).status().unwrap().success());
     until("the dump of the signal, or the program's end", || {
         (!dumps_in(&dir.join("dumps")).is_empty() || child.try_wait().unwrap().is_some()).then_some(())
@@ -19731,6 +19786,7 @@ fn a_logpoint_asked_for_before_main_is_taken() {
     let pid = child.id().to_string();
     let socket = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() })).join(&pid);
     let mut tracer = until("the program's socket", || std::os::unix::net::UnixStream::connect(&socket).ok());
+    common::authenticate_diagnostics(&mut tracer);
     let mut tool = Started::new(
         common::command(tondo_bin)
             .args(["logpoint", &pid, "early.to:5", "met {line}", "--max", "1", "--for", "300"])

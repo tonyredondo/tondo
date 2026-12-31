@@ -8,13 +8,164 @@ use super::Str;
 use super::config::config;
 use std::cell::Cell;
 use std::fmt::Write as _;
-use std::io::Read;
+use std::io::{Read, Write as _};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+
+/// The environment carries only the number of an inherited descriptor. The
+/// capability itself never appears in the target's environment or arguments.
+pub(crate) const CAPABILITY_FD_ENV: &str = "TONDO_DIAGNOSTICS_FD";
+
+struct Capabilities {
+    control: String,
+    observe: String,
+}
+
+#[derive(Default)]
+struct SuppliedCapabilities {
+    control: Option<String>,
+    observe: Option<String>,
+}
+
+/// Independent 256-bit capabilities for controlling a program and for its
+/// read-only telemetry. Missing or malformed input becomes unguessable rather
+/// than making either side of the socket unauthenticated.
+fn capabilities() -> &'static Capabilities {
+    static CAPABILITIES: OnceLock<Capabilities> = OnceLock::new();
+    CAPABILITIES.get_or_init(|| {
+        let supplied = config()
+            .diagnostics_fd
+            .as_deref()
+            .and_then(capabilities_from)
+            .unwrap_or_default();
+        let control = supplied.control.unwrap_or_else(new_capability);
+        let mut observe = supplied.observe.unwrap_or_else(new_capability);
+        while observe == control {
+            observe = new_capability();
+        }
+        Capabilities { control, observe }
+    })
+}
+
+fn capabilities_from(number: &str) -> Option<SuppliedCapabilities> {
+    let fd = number.parse::<libc::c_int>().ok().filter(|fd| *fd > 2)?;
+    // Two named capabilities, their newlines, and one byte that rejects a
+    // descriptor with anything more.
+    let mut bytes = [0u8; 147];
+    let first = unsafe { libc::pread(fd, bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+    let count = if first >= 0 {
+        first as usize
+    } else {
+        let mut count = 0;
+        while count < bytes.len() {
+            let mut polled = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            if unsafe { libc::poll(&mut polled, 1, 0) } <= 0 || polled.revents == 0 {
+                break;
+            }
+            let read = unsafe { libc::read(fd, bytes[count..].as_mut_ptr().cast(), bytes.len() - count) };
+            if read == 0 {
+                break;
+            }
+            if read < 0 {
+                unsafe { libc::close(fd) };
+                return None;
+            }
+            count += read as usize;
+        }
+        count
+    };
+    unsafe { libc::close(fd) };
+    if count == bytes.len() {
+        return None;
+    }
+    supplied_capabilities(std::str::from_utf8(&bytes[..count]).ok()?)
+}
+
+fn supplied_capabilities(text: &str) -> Option<SuppliedCapabilities> {
+    let mut capabilities = SuppliedCapabilities::default();
+    for line in text.lines() {
+        let (kind, value) = line.split_once(' ')?;
+        if !valid_capability(value) {
+            return None;
+        }
+        let capability = match kind {
+            "control" => &mut capabilities.control,
+            "observe" => &mut capabilities.observe,
+            _ => return None,
+        };
+        if capability.replace(value.to_string()).is_some() {
+            return None;
+        }
+    }
+    if capabilities.control.is_some() && capabilities.control == capabilities.observe {
+        return None;
+    }
+    (capabilities.control.is_some() || capabilities.observe.is_some()).then_some(capabilities)
+}
+
+fn valid_capability(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn new_capability() -> String {
+    use ring::rand::SecureRandom;
+    let mut random = [0u8; 32];
+    ring::rand::SystemRandom::new().fill(&mut random).expect("the system's entropy");
+    random.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Authority {
+    None,
+    Observe,
+    Control,
+}
+
+/// The authority named by a client's first line, when its capability is the
+/// one supplied to this program.
+pub(super) fn authority(line: &str) -> Option<Authority> {
+    use ring::constant_time::verify_slices_are_equal;
+    let (kind, given) = line.strip_prefix("authenticate ")?.split_once(' ')?;
+    let (authority, expected) = match kind {
+        "observe" => (Authority::Observe, capabilities().observe.as_str()),
+        "control" => (Authority::Control, capabilities().control.as_str()),
+        _ => return None,
+    };
+    verify_slices_are_equal(given.as_bytes(), expected.as_bytes()).ok().map(|()| authority)
+}
+
+/// Gives a followed child the session capability over a descriptor inherited
+/// only across its `exec`. The returned end keeps that descriptor open until
+/// the command has spawned.
+pub(crate) fn authenticates(command: &mut std::process::Command) -> std::io::Result<std::os::unix::net::UnixStream> {
+    use std::os::unix::process::CommandExt;
+    let (mut writer, reader) = std::os::unix::net::UnixStream::pair()?;
+    let capabilities = capabilities();
+    writeln!(writer, "control {}", capabilities.control)?;
+    writeln!(writer, "observe {}", capabilities.observe)?;
+    drop(writer);
+    let fd = reader.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // Clear close-on-exec only in this child, so another thread cannot leak
+    // the capability into a process it happens to spawn at the same time.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.env(CAPABILITY_FD_ENV, fd.to_string());
+    Ok(reader)
+}
 
 mod dumps;
 mod serving;

@@ -723,14 +723,18 @@ fn spawn(plan: &PlanObject, defaults: Defaults) -> std::io::Result<Running> {
             };
             command.stdout(stdout.stdio()).stderr(stderr.stdio());
             let followed = super::debugger::following();
-            if followed {
+            let authentication = if followed {
                 command.env("TONDO_DEBUG", "1");
-            }
+                Some(super::diagnostics::authenticates(&mut command)?)
+            } else {
+                None
+            };
             if let Some(children) = super::replay::children() {
                 command.env("TONDO_RT_RECORD_CHILDREN", children);
             }
             let starting = Starting::begins()?;
             let child = command.spawn()?;
+            drop(authentication);
             super::tasks::stalls::here(super::tasks::stalls::Point::Child);
             if stage.group && running.group.is_none() {
                 running.group = Some(child.id());

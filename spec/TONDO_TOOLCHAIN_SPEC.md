@@ -883,6 +883,14 @@ bloqueados. Sin esa variable el programa no abre el socket ni cuenta nada para
 las herramientas, así que no paga por ellas; `tondo trace -- <program>` y
 `TONDO_DUMP` la dan por puesta. Un programa que termina borra su socket, y
 `tondo ps` borra los de los que terminaron sin hacerlo. Las herramientas
+llevan antes de cualquier orden una capacidad aleatoria de 256 bits de la
+sesión. Hay dos independientes: `observe` autoriza solo `info` y `counters`, y
+`control` autoriza las órdenes que inspeccionan o cambian el programa. `tondo`
+las crea y las da a los programas que arranca; para un programa arrancado
+aparte, quien lo ejecuta da las mismas por el descriptor que
+`TONDO_DIAGNOSTICS_FD` nombra al programa y a la herramienta. El entorno lleva
+solo el número, no las capacidades, y una conexión sin una válida termina sin
+ejecutar ninguna orden. Las herramientas
 llegan también al programa de un proceso que ven en otro sistema de archivos,
 como desde un contenedor que comparte los procesos de otro (`kubectl debug`,
 `docker run --pid=container:<caja>`): por `/proc/<pid>/root`, en el
@@ -893,7 +901,8 @@ Las órdenes que miran un programa en ejecución, `ps`, `counters`, `blocked`,
 `requests`, `trace`, `profile`, `dump`, `logpoint`, `reload` y `debug`, llegan
 con `--via <command>` a uno de otra máquina o de un contenedor: ejecutan
 `<command> tondo relay <name>`, como `ssh host`, y hablan con el programa por
-la entrada y la salida de ese `tondo relay` (sección 7.6); `ps` ejecuta allí
+la entrada y la salida de ese `tondo relay` (sección 7.6), al que dan la
+capacidad por esa entrada y no como argumento; `ps` ejecuta allí
 `tondo ps`. Si ese comando no llega al programa, dicen lo que dijo, y si no
 encontró `tondo`, cómo ponerlo allí.
 
@@ -2619,6 +2628,7 @@ significan lo de siempre.
 | Variable | La pone | Qué hace |
 | --- | --- | --- |
 | `TONDO_DIAGNOSTICS` | Quien lo ejecuta | `1` atiende a las herramientas en un socket y cuenta para ellas (7.5); `0` no, ni en un build vivo. |
+| `TONDO_DIAGNOSTICS_FD` | `tondo`, o quien ejecuta un programa aparte | El descriptor heredado del que toma líneas `observe` y `control`, cada una con una capacidad aleatoria independiente de 256 bits en 64 dígitos hexadecimales, que una herramienta debe dar antes de cualquier orden (7.5). `observe` autoriza solo `info` y `counters`; `control`, las demás. El entorno lleva solo el número del descriptor. |
 | `TONDO_DUMP` | Quien lo ejecuta | El directorio de los volcados, y con ella un volcado con `kill -QUIT` y los eventos que guarda; `stderr`, los volcados en la salida de error, para los logs; `off` o `0`, ningún volcado de un fallo; sin ella, el de un fallo en la caché del usuario. |
 | `TONDO_DUMP_WHEN` | Quien lo ejecuta | Con `TONDO_DUMP`, cuándo se vuelca solo y sigue, como `every=5m` o `memory=90%`. |
 | `TONDO_DUMP_VALUES` | Quien lo ejecuta | `off`, o lo que no sea `on`, deja los valores fuera de un volcado. |
