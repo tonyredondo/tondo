@@ -321,6 +321,7 @@ pub fn Link.load(path: String, contract: Description): Link ! Error
 ```
 
 The library at `path`, which must offer `contract`.
+A panic in `@plugin.Export` gives `NotLoaded` with its message.
 
 #### Link.start
 
