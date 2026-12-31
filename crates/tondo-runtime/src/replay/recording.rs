@@ -219,18 +219,42 @@ pub(super) fn segment_path(calls: &Path, segment: u32) -> PathBuf {
     }
 }
 
+/// The most stored and expanded bytes all of a recording's segments may hold,
+/// and how much a compressed block may expand. A block normally holds about a
+/// MiB; these leave room for large calls and long runs without trusting its header.
+const MAX_RECORDING_BYTES: usize = 256 * 1024 * 1024;
+const MAX_RECORDING_EXPANSION: usize = 2048;
+const NOT_RECORDING: &str = "the file is not a recording of this tondo";
+
 /// The calls of a recording from a segment on, to its last.
 pub(super) fn calls_from(calls: &Path, first: u32) -> Result<Vec<u8>, String> {
+    calls_from_with_limit(calls, first, MAX_RECORDING_BYTES)
+}
+
+fn calls_from_with_limit(calls: &Path, first: u32, most: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
     let mut out = Vec::new();
+    let mut stored = 0;
     for segment in first.. {
         let path = segment_path(calls, segment);
-        let file = match std::fs::read(&path) {
+        let left = most.checked_sub(stored).ok_or(NOT_RECORDING)?;
+        let read = || -> std::io::Result<Vec<u8>> {
+            let mut file = Vec::new();
+            std::fs::File::open(&path)?.take(left as u64 + 1).read_to_end(&mut file)?;
+            Ok(file)
+        };
+        let file = match read() {
             Ok(file) => file,
             Err(_) if segment > first => break,
             Err(e) => return Err(format!("cannot read the recording {}: {e}", path.display())),
         };
-        let blocks = file.strip_prefix(MAGIC).and_then(unpacked);
-        out.extend(blocks.ok_or("the file is not a recording of this tondo")?);
+        if file.len() > left {
+            return Err(NOT_RECORDING.into());
+        }
+        stored += file.len();
+        let left = most.checked_sub(out.len()).ok_or(NOT_RECORDING)?;
+        let blocks = file.strip_prefix(MAGIC).and_then(|blocks| unpacked(blocks, left));
+        out.extend(blocks.ok_or(NOT_RECORDING)?);
     }
     Ok(out)
 }
@@ -407,20 +431,87 @@ pub(super) fn packed(bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// The calls of the blocks of a recording; none if it is not one, but for a
 /// last block a crash cut short, which is lost as what it held would be.
-pub(super) fn unpacked(mut blocks: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn unpacked(mut blocks: &[u8], most: usize) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut out = Vec::new();
     while let Some((head, rest)) = blocks.split_first_chunk::<8>() {
         let length = u32::from_le_bytes(head[..4].try_into().ok()?) as usize;
         let stored = u32::from_le_bytes(head[4..].try_into().ok()?) as usize;
         let Some((block, rest)) = rest.split_at_checked(stored) else { break };
+        let left = most.checked_sub(out.len())?;
+        if length > left || stored != length && length > stored.saturating_mul(MAX_RECORDING_EXPANSION) {
+            return None;
+        }
         match stored == length {
             true => out.extend_from_slice(block),
             false => {
-                flate2::read::DeflateDecoder::new(block).read_to_end(&mut out).ok()?;
+                let before = out.len();
+                flate2::read::DeflateDecoder::new(block).take(length as u64 + 1).read_to_end(&mut out).ok()?;
+                if out.len() - before != length {
+                    return None;
+                }
             }
         }
         blocks = rest;
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(length: usize, stored: &[u8]) -> Vec<u8> {
+        let mut block = Vec::new();
+        block.extend_from_slice(&(length as u32).to_le_bytes());
+        block.extend_from_slice(&(stored.len() as u32).to_le_bytes());
+        block.extend_from_slice(stored);
+        block
+    }
+
+    /// Stored blocks and well-formed compressed blocks keep their bytes, while
+    /// length mismatches, excessive expansion and cumulative excess are refused.
+    #[test]
+    fn recording_blocks_obey_their_lengths_and_budget() {
+        let data = b"hello hello hello";
+        let compressed = packed(data).unwrap();
+        assert_eq!(unpacked(&block(data.len(), data), data.len()), Some(data.to_vec()));
+        assert_eq!(unpacked(&block(data.len(), &compressed), data.len()), Some(data.to_vec()));
+        assert!(unpacked(&block(data.len() - 1, &compressed), data.len()).is_none());
+        assert!(unpacked(&block(data.len() + 1, &compressed), data.len() + 1).is_none());
+        assert!(unpacked(&block(u32::MAX as usize, &[0]), usize::MAX).is_none());
+        let twice = [block(data.len(), data), block(data.len(), data)].concat();
+        assert!(unpacked(&twice, data.len() * 2 - 1).is_none());
+        assert_eq!(unpacked(&twice, data.len() * 2), Some([&data[..], &data[..]].concat()));
+    }
+
+    /// The complete blocks before a crash-shortened final block remain usable.
+    #[test]
+    fn a_cut_final_recording_block_is_still_lost() {
+        let data = b"whole";
+        let mut blocks = block(data.len(), data);
+        blocks.extend_from_slice(&4u32.to_le_bytes());
+        blocks.extend_from_slice(&2u32.to_le_bytes());
+        blocks.push(0);
+        assert_eq!(unpacked(&blocks, data.len()), Some(data.to_vec()));
+    }
+
+    /// A recording-wide budget applies across segments while ordinary compressed
+    /// segments still join into the calls a replay consumes.
+    #[test]
+    fn recording_segments_share_one_budget() {
+        let directory = std::env::temp_dir().join(format!("tondo-recording-budget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir(&directory).unwrap();
+        let calls = directory.join("calls");
+        let data = [0; 64];
+        let compressed = packed(&data).unwrap();
+        assert!(compressed.len() + 8 + MAGIC.len() < data.len());
+        let segment = [&MAGIC[..], &block(data.len(), &compressed)].concat();
+        std::fs::write(&calls, &segment).unwrap();
+        std::fs::write(segment_path(&calls, 1), &segment).unwrap();
+        assert!(calls_from_with_limit(&calls, 0, data.len() * 2 - 1).is_err());
+        assert_eq!(calls_from_with_limit(&calls, 0, data.len() * 2), Ok([&data[..], &data[..]].concat()));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }
