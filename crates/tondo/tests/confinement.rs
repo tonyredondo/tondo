@@ -871,7 +871,6 @@ fn names_from_a_dump_reach_the_disk_by_a_path_only_where_they_say_why() {
 fn package_files_reach_the_disk_by_a_path_only_where_they_say_why() {
     use common::confinement::rust_reaches;
     let reasons: &[(&str, &str, usize, &str)] = &[
-        ("deps.rs", "manifest", 1, "the package's own `tondo.toml`, in the directory the build found it"),
         (
             "embed.rs",
             "resolve",
