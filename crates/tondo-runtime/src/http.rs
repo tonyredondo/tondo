@@ -806,7 +806,7 @@ pub unsafe extern "C" fn tondo_rt_http_send(
     // Before the body is taken: a URL that does not parse leaves a stream
     // or a form to send with another.
     let url_text = unsafe { crate::str_text(&url) };
-    let url = match url::Url::parse(url_text) {
+    let url = match super::client::parse_url(url_text) {
         Ok(url) => url,
         Err(error) => return native::new(Response::failed("url", format!("{url_text}: {error}"))),
     };
@@ -1170,7 +1170,11 @@ pub unsafe extern "C" fn tondo_rt_http_ws_connect(
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
     let failed = |kind: &'static str, message: String| native::new(Socket::failed(kind, message));
-    let mut request = match text(url).into_client_request() {
+    let url = text(url);
+    if let Err(error) = super::client::parse_url(&url) {
+        return failed("url", format!("{url}: {error}"));
+    }
+    let mut request = match url.into_client_request() {
         Ok(request) => request,
         Err(error) => return failed("url", error.to_string()),
     };
