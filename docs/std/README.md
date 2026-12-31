@@ -210,7 +210,7 @@ a way to read with no bound, as `gzip.reader` here, the text ends with it.
 | What is read | Its limits, and where they are passed | By default |
 | --- | --- | --- |
 | A server's requests | `http.ServerLimits`, to `app.listen` and `app.start` | `maxBodyBytes` 10 MiB, `maxHeadBytes` 64 KiB, and 30 seconds each for `headTimeout`, `bodyTimeout` and `replyTimeout`; `request.limitBody(bytes)` changes the body's for one route |
-| A response a client reads whole, with `bytes()`, `text()` or `json()` | `http.ClientLimits`, to `http.Client` | `maxBodyBytes` 2 GiB, counted once its compression is undone; `response.limitBody(bytes)` changes it for one response |
+| A response a client reads whole, with `bytes()`, `text()` or `json()` | `http.ClientLimits`, to `http.Client` | `maxBodyBytes` 64 MiB, counted once its compression is undone; `response.limitBody(bytes)` changes it for one response |
 | A line, by `readLine` | `io.IoLimits`, to the `readLine` of an `io.Reader`, an `fs.File` and a `net.Stream` | `maxLineBytes` 1 MiB; the line stays to be read, and the same call with a larger bound gives it whole |
 | `gzip.decompress` and `zstd.decompress` | `gzip.GzipLimits`, `zstd.ZstdLimits` | `maxOutputBytes` 128 MiB |
 | An archive | `archive.ArchiveLimits`, to `archive.open` and `archive.read` | `maxInflatedBytes` 1 GiB, all its entries together |

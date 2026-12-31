@@ -1489,7 +1489,7 @@ impl serialization.Encode for Saved
 impl serialization.Encode for UploadedFile
 pub alias Tls = net.Tls
 pub alias TlsVersion = net.TlsVersion
-pub const ClientLimits.Default: ClientLimits = ClientLimits { maxBodyBytes: 2 * 1024 * 1024 * 1024 }
+pub const ClientLimits.Default: ClientLimits = ClientLimits { maxBodyBytes: 64 * 1024 * 1024 }
 pub const ServerLimits.Default: ServerLimits = ServerLimits {
     maxBodyBytes: 10 * 1024 * 1024
     maxHeadBytes: 64 * 1024

@@ -24996,3 +24996,16 @@ the turn to the holder. A deadline or cancellation now competes for that
 same wait. The busy timeout still uses machine time (decision 570). A
 recording keeps the lock attempts and clock readings, so a replay can take
 the same path after even an external lock has gone away.
+
+## HTTP whole-body reads default to 64 MiB
+
+An HTTP response read whole is held first as decoded bytes and then copied
+into the program's array. A 2 GiB default could therefore require several
+gigabytes transiently when a small compressed response expanded near the
+bound. `ClientLimits.Default.maxBodyBytes` is now 64 MiB, counted after
+decompression as before.
+
+A program that knows its response is larger can still set
+`ClientLimits.maxBodyBytes` for its client or call `Response.limitBody` for
+one response. A body that may be arbitrarily large is still read as a stream
+with `body`, `lines` or `events`.

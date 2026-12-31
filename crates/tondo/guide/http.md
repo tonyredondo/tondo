@@ -46,9 +46,9 @@ fn main(): !http.HttpError {
 - A response's body is read once: keep what `text()` gives to read it
   again, as `text.lines()`.
 - A body read whole, by `bytes()`, `text()` or `json()`, may be of up to
-  2 GiB once its compression is undone, and past that is
+  64 MiB once its compression is undone, and past that is
   `HttpError.TooLarge`: `http.Client(limits: http.ClientLimits.Default with
-  { maxBodyBytes: 64 * 1024 * 1024 })` changes it for a client and
+  { maxBodyBytes: 16 * 1024 * 1024 })` changes it for a client and
   `response.limitBody(bytes)` for one response, before it is read. `body()`,
   `lines()` and `events()` read as the program asks and have no bound: use
   them for what may be large.
