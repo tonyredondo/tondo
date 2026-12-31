@@ -265,16 +265,7 @@ fn downloaded(dir: &Path) -> Result<PathBuf, String> {
     let listed = Command::new(&gh)
         .args(["api", "-X", "GET"])
         .arg(format!("repos/{REPOSITORY}/actions/workflows/ci.yml/runs"))
-        .args([
-            "-f",
-            "branch=main",
-            "-f",
-            "event=push",
-            "-f",
-            "status=success",
-            "-f",
-            "per_page=20",
-        ])
+        .args(["-f", "branch=main", "-f", "event=push", "-f", "status=success", "-f", "per_page=20"])
         .args(["--jq", TRUSTED_RUN])
         .output()
         .map_err(|e| format!("cannot run gh: {e}"))?;
@@ -346,7 +337,16 @@ fn on_path(command: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{sidecar, verify_artifact};
+    use super::{TRUSTED_RUN, sidecar, verify_artifact};
+
+    /// Keep the two consumers on the filter exercised by the installer test.
+    #[test]
+    fn setup_and_the_installer_select_the_same_run() {
+        let installer = include_str!("../../../dist/install.sh");
+        let (_, rest) = installer.split_once("--jq '").unwrap();
+        let (filter, _) = rest.split_once('\'').unwrap();
+        assert!(filter.split_whitespace().eq(TRUSTED_RUN.split_whitespace()));
+    }
 
     #[test]
     fn an_artifact_has_the_selected_commit_and_digest() {
@@ -362,9 +362,9 @@ mod tests {
         std::fs::write(&artifact, b"another extension").unwrap();
         assert!(verify_artifact(&artifact, commit).unwrap_err().contains("does not match"));
         std::fs::write(&artifact, b"extension").unwrap();
-        assert!(verify_artifact(&artifact, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-            .unwrap_err()
-            .contains("not bound"));
+        assert!(
+            verify_artifact(&artifact, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap_err().contains("not bound")
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

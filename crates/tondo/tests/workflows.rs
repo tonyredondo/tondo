@@ -519,10 +519,7 @@ fn installable_artifacts_are_only_from_canonical_pushes() {
         let lines = &jobs.iter().find(|(name, _)| *name == job).unwrap().1;
         let artifact = lines.iter().find(|line| line.contains(untrusted)).unwrap();
         assert!(artifact.contains(trusted), "`{job}`: {artifact}");
-        assert!(
-            lines.iter().any(|line| line.trim().ends_with(".commit")),
-            "`{job}` records its source commit"
-        );
+        assert!(lines.iter().any(|line| line.trim().ends_with(".commit")), "`{job}` records its source commit");
         assert!(lines.iter().any(|line| line.trim().ends_with(".sha256")), "`{job}` records its digest");
     }
     let floor = &jobs.iter().find(|(name, _)| *name == "floor").unwrap().1;
@@ -535,11 +532,94 @@ fn installable_artifacts_are_only_from_canonical_pushes() {
         ".head_repository.full_name == \"tonyredondo/tondo\"",
         ".status == \"completed\"",
         ".conclusion == \"success\"",
-        "[ \"$recorded\" = \"$commit\" ]",
+        "[ \"$recorded\" != \"$commit\" ]",
         "[ \"$actual\" = \"$expected\" ]",
     ] {
         assert!(installer.contains(required), "dist/install.sh keeps `{required}`");
     }
+}
+
+/// Run the download branch without Cargo, the network or a real install.
+/// The fake gh applies the installer's actual filter to a page of runs.
+/// Nothing may reach tar until both the selected commit and the digest agree.
+#[test]
+fn the_installer_checks_the_run_and_pack_before_unpacking() {
+    // The small containers lack jq. The workflow runners have it.
+    if !common::command("jq").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("installer-run");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    for tool in ["dirname", "mktemp", "rm", "cat", "jq", "sha256sum", "shasum"] {
+        if let Some(file) = std::env::split_paths(&path).map(|p| p.join(tool)).find(|p| p.is_file()) {
+            std::os::unix::fs::symlink(file, dir.join(tool)).unwrap();
+        }
+    }
+    common::script(&dir.join("uname"), "#!/bin/sh\ncase $1 in -s) echo Darwin;; -m) echo arm64;; esac\n");
+    common::script(&dir.join("tar"), "#!/bin/sh\necho unpack >> \"$HOME/log\"\nexit 42\n");
+    common::script(
+        &dir.join("gh"),
+        r#"#!/bin/sh
+set -eu
+case "$1" in
+    api)
+        while [ "$1" != --jq ]; do shift; done
+        jq -r "$2" "$HOME/runs" ;;
+    run)
+        echo "$2 $3 $4 $5 $6 $7" >> "$HOME/log"
+        pack="$9/tondo-aarch64-macos.tar.gz"
+        printf '%s' "$PAYLOAD" > "$pack"
+        echo "$COMMIT" > "$pack.commit"
+        echo e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 > "$pack.sha256" ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let good = serde_json::json!({"event":"push", "head_branch":"main", "head_repository":{"full_name":"tonyredondo/tondo"},
+        "status":"completed", "conclusion":"success", "head_sha":commit, "id":42});
+    let mut others = Vec::new();
+    for (field, value) in [
+        ("event", "pull_request"),
+        ("event", "workflow_dispatch"),
+        ("head_branch", "other"),
+        ("status", "in_progress"),
+        ("conclusion", "failure"),
+        ("head_repository", "another/tondo"),
+    ] {
+        let mut run = good.clone();
+        run["id"] = 7.into();
+        if field == "head_repository" {
+            run[field]["full_name"] = value.into();
+        } else {
+            run[field] = value.into();
+        }
+        others.push(run);
+    }
+    let run = |runs: &[serde_json::Value], recorded: &str, payload: &str| {
+        std::fs::write(dir.join("runs"), serde_json::json!({"workflow_runs":runs}).to_string()).unwrap();
+        std::fs::write(dir.join("log"), "").unwrap();
+        let result = common::command("/bin/sh")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/install.sh"))
+            .arg(dir.join("bin"))
+            .env("HOME", &dir)
+            .env("PATH", &dir)
+            .env("TMPDIR", &dir)
+            .env("COMMIT", recorded)
+            .env("PAYLOAD", payload)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        std::fs::read_to_string(dir.join("log")).unwrap()
+    };
+    assert_eq!(run(&others, commit, ""), "");
+    others.push(good);
+    let fetched = "download 42 -R tonyredondo/tondo -n tondo-aarch64-macos\n";
+    assert_eq!(run(&others, &"a".repeat(40), ""), fetched);
+    assert_eq!(run(&others, commit, "changed"), fetched);
+    assert_eq!(run(&others, commit, ""), format!("{fetched}unpack\n"));
 }
 
 /// A push to main leaves out the jobs that `tested.sh` says passed on its

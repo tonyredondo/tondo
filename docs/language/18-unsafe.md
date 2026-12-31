@@ -707,8 +707,11 @@ no plugin is installed
 - What crosses is MessagePack, written and read for the contract's types by
   the compiler's own code. Loading compares a fingerprint of the contract,
   its methods and every type they reach, and a plugin built against another
-  is `plugin.Error.Contract`. A panic in the plugin comes back as
-  `Panicked`, and a program that ended as `Closed`.
+  is `plugin.Error.Contract`. If the function marked `@plugin.Export`
+  panics, `load` gives `plugin.Error.NotLoaded` with the panic message.
+  Rebuild older libraries to catch that panic. An older loader reads the
+  failure as `Format`. A panic in a method gives `Panicked` and a program
+  that ended gives `Closed`.
 - A `GreeterPlugin` is shared by tasks. When its last copy goes, the program
   it started ends, and the library it loaded is ended and unloaded.
 

@@ -72,10 +72,12 @@ elif command -v gh >/dev/null; then
         fail "gh cannot download the build: sign in with \`gh auth login\` and run this again"
     artifact="$work/tondo-$target.tar.gz"
     [ -f "$artifact" ] || fail "the downloaded build has no pack for $target"
-    [ -f "$artifact.commit" ] && recorded=$(cat "$artifact.commit") && [ "$recorded" = "$commit" ] ||
+    if [ ! -f "$artifact.commit" ] || ! recorded=$(cat "$artifact.commit") || [ "$recorded" != "$commit" ]; then
         fail "the downloaded build is not bound to its source commit"
-    [ -f "$artifact.sha256" ] && expected=$(cat "$artifact.sha256") ||
+    fi
+    if [ ! -f "$artifact.sha256" ] || ! expected=$(cat "$artifact.sha256"); then
         fail "the downloaded build has no SHA-256 digest"
+    fi
     if command -v sha256sum >/dev/null; then
         actual=$(sha256sum "$artifact")
     elif command -v shasum >/dev/null; then

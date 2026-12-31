@@ -254,6 +254,36 @@ fn a_contract_crosses_to_a_library_and_to_a_program_alike() {
     assert!(ended.ends_with("ended\n"), "{ended}");
 }
 
+/// The export runs inside a C entry. Its panic must reach load as an
+/// error and leave the caller able to load the library again.
+#[test]
+fn a_panic_before_the_plugin_offers_its_contract_fails_the_load() {
+    let dir = scratch("plugins-export-panic");
+    let program = PROGRAM
+        .replace(
+            "    Polite {}\n}",
+            "    unavailable()\n}\n\nfn unavailable(): Polite {\n    panic(\"no greeting yet\")\n}",
+        )
+        .replace(
+            r#"        "--library" => {"#,
+            r#"        "--load-twice" => {
+            for _ in 0..2 {
+                match api.GreeterPlugin.load(args[1]) {
+                    err(plugin.Error.NotLoaded(why)) => console.println(why)
+                    _ => panic("expected NotLoaded")
+                }
+            }
+            console.println("loaded {loaded(args[1], args[2])}")
+        }
+        "--library" => {"#,
+        );
+    let (app, library) = built_with(&dir, CONTRACT, &program);
+    let no_load = if cfg!(target_os = "macos") { "16" } else { "4" };
+    let loaded = cfg!(any(target_os = "macos", target_env = "musl"));
+    let said = run(&app, &["--load-twice", library.to_str().unwrap(), no_load]);
+    assert_eq!(said, format!("no greeting yet\nno greeting yet\nloaded {loaded}\n"));
+}
+
 /// The rest of a request whose call was cancelled in the middle of its write
 /// still goes, so that the next one starts where the plugin reads one.
 #[test]

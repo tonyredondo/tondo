@@ -667,8 +667,10 @@ fn setup_readies_the_agents() {
     assert!(calls.contains(&format!("claude mcp add --scope user tondo -- {} mcp\n", tondo.display())), "{calls}");
     assert!(calls.contains(&format!("codex mcp add tondo -- {} mcp\n", tondo.display())), "{calls}");
     assert!(
-        calls.contains("gh api -X GET repos/tonyredondo/tondo/actions/workflows/ci.yml/runs -f branch=main \
-                        -f event=push -f status=success"),
+        calls.contains(
+            "gh api -X GET repos/tonyredondo/tondo/actions/workflows/ci.yml/runs -f branch=main \
+                        -f event=push -f status=success"
+        ),
         "{calls}"
     );
     assert!(calls.contains(".head_repository.full_name == \"tonyredondo/tondo\""), "{calls}");
