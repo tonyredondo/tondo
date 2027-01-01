@@ -695,8 +695,9 @@ fn main(): !crypto.CryptoError {
   `open` finds any change. A `SecretKey` and a `PrivateKey` are `@secret`:
   a log, a dump and the debugger show `<secret>`.
 - `verifyPassword` also reads the bcrypt, PBKDF2 and Argon2 hashes other
-  programs stored. `==` on bytes and digests takes the same time wherever
-  they differ: comparing an HMAC with `==` is safe.
+  programs stored, and refuses PBKDF2 hashes above 10,000,000 iterations.
+  `==` on bytes and digests takes the same time wherever they differ:
+  comparing an HMAC with `==` is safe.
 - `PrivateKey.fromPem` and `PublicKey.fromPem` read what OpenSSL writes;
   `crypto.certificates(pem)` reads certificates.
 
