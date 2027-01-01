@@ -63,11 +63,12 @@ impl Place {
         for program in PROGRAMS {
             let path = root.join("programs").join(program);
             let real = tool(&root, "sh", &["-c", "command -v \"$0\" || echo /nowhere", program]);
-            // Each argument on a line, and a line with nothing else after them.
+            // Git writes an archive while tar reads it. Their shells can
+            // write one argument at a time, so give each call its own file.
             common::script(
                 &path,
                 &format!(
-                    "#!/bin/sh\n{{ printf '%s\\n' {program} \"$@\"; echo ---; }} >> \"$STARTED\"\nexec {real} \"$@\"\n"
+                    "#!/bin/sh\nset -e\nlog=$(mktemp \"$STARTED/run.XXXXXX\")\nprintf '%s\\000' {program} \"$@\" > \"$log\"\nexec {real} \"$@\"\n"
                 ),
             );
         }
@@ -90,7 +91,7 @@ impl Place {
             true => (run, run.join("started")),
             false => (run.parent().unwrap(), run.with_extension("started")),
         };
-        std::fs::write(&started, "").unwrap();
+        std::fs::create_dir(&started).unwrap();
         let output = common::command(env!("CARGO_BIN_EXE_tondo"))
             .arg(command)
             .arg(run)
@@ -103,9 +104,13 @@ impl Place {
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&output.stderr).into_owned() + &String::from_utf8_lossy(&output.stdout);
-        let text = std::fs::read_to_string(&started).unwrap();
-        let runs = text.split("---\n").filter(|run| !run.is_empty());
-        (output.status.success(), said, runs.map(|run| run.lines().map(str::to_string).collect()).collect())
+        let mut runs = Vec::new();
+        for entry in std::fs::read_dir(&started).unwrap() {
+            let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+            runs.push(text.split_terminator('\0').map(str::to_string).collect());
+        }
+        std::fs::remove_dir_all(&started).unwrap();
+        (output.status.success(), said, runs)
     }
 
     /// A project `name` that depends on `dep`, with `lock` as its
