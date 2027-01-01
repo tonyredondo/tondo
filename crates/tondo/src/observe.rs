@@ -1906,13 +1906,32 @@ pub fn dumped_bindings(dump: &Value, file: &str, name: &str) -> Vec<String> {
     found
 }
 
+/// The most memory a compressed dump may expand to, and how much larger it
+/// may be than what it stores. Dumps are normally much smaller; these leave
+/// room for values whose JSON repeats while bounding an artifact from elsewhere.
+const MAX_DUMP_BYTES: usize = 256 * 1024 * 1024;
+const MAX_DUMP_EXPANSION: usize = 2048;
+
+fn dump_limit(stored: usize) -> usize {
+    stored.saturating_mul(MAX_DUMP_EXPANSION).min(MAX_DUMP_BYTES)
+}
+
+fn expanded_dump(bytes: &[u8], most: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut text = Vec::new();
+    flate2::read::GzDecoder::new(bytes).take(most as u64 + 1).read_to_end(&mut text)?;
+    if text.len() > most {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "its expanded contents are too large"));
+    }
+    Ok(text)
+}
+
 /// The JSON of a dump's file, compressed or not.
 fn raw(path: &std::path::Path, bytes: &[u8]) -> Result<Value, String> {
-    let mut text = Vec::new();
+    let text;
     let bytes = match bytes.starts_with(&[0x1f, 0x8b]) {
         true => {
-            let mut decoder = flate2::read::GzDecoder::new(bytes);
-            std::io::Read::read_to_end(&mut decoder, &mut text)
+            text = expanded_dump(bytes, dump_limit(bytes.len()))
                 .map_err(|e| format!("{} is not a dump: {e}", path.display()))?;
             &text[..]
         }
@@ -5190,6 +5209,23 @@ fn object_text(object: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// An ordinary compressed dump is read whole, while a decoder stops one
+    /// byte past its budget rather than continuing to grow its destination.
+    #[test]
+    fn a_compressed_dump_cannot_expand_past_its_budget() {
+        use std::io::Write;
+        let text = br#"{"dump":1}"#;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(text).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let path = std::path::Path::new("dump.json.gz");
+        assert_eq!(super::raw(path, &compressed).unwrap()["dump"], 1);
+        let error = super::expanded_dump(&compressed, text.len() - 1).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(super::dump_limit(1), super::MAX_DUMP_EXPANSION);
+        assert_eq!(super::dump_limit(usize::MAX), super::MAX_DUMP_BYTES);
+    }
+
     /// A timeline takes the first events of a trace, says how many it did not and
     /// when it ends, and draws no run whose stop may have been lost.
     #[test]
