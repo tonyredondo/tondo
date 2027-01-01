@@ -289,6 +289,12 @@ mod tests {
                 tondo_rt_join_release(join);
             }
         }
+        // A join can return before its task leaves the registry. While
+        // another task still runs on the first thread, main may end the
+        // process from a different thread, before the test harness returns.
+        while live_tasks() > 1 {
+            std::thread::yield_now();
+        }
         0
     }
 
