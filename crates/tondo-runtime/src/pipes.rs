@@ -4,7 +4,7 @@
 //! other end to change, as the network's streams do.
 
 use super::clock;
-use super::io::{Host, Mode, Ready, StreamObject, retain, run, stream, stream_over, tondo_rt_stream_release};
+use super::io::{Host, Mode, Ready, StreamObject, retain, stream, stream_over, through, tondo_rt_stream_release};
 use super::native::{self, NativeObject};
 use super::tasks::{ClockHeld, HOST_WORK, holds_clock};
 use std::collections::VecDeque;
@@ -496,14 +496,14 @@ impl Host for Tee {
     fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
         for inner in [&self.0, &self.1] {
             let data = data.to_vec();
-            run(inner.0, move |s| s.write(&data))?;
+            through(inner.0, move |s| s.write(&data))?;
         }
         Ok(())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        run(self.0.0, |s| s.flush())?;
-        run(self.1.0, |s| s.flush())
+        through(self.0.0, |s| s.flush())?;
+        through(self.1.0, |s| s.flush())
     }
 }
 
@@ -517,6 +517,7 @@ pub unsafe extern "C" fn tondo_rt_tee(first: *mut StreamObject, second: *mut Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::io::run;
     use std::future::Future;
 
     /// The ends of a new pipe that holds a byte, and the pipe.

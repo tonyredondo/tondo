@@ -149,7 +149,7 @@ test.
   fast machine hides: `taskset -c 0 tondo test` here, on Linux.
 - **The build.** `build`, `run` and `test` take `static`, `target` and `cpu`,
   to build as the job does; a recording or a dump says which build it is of,
-  and `source` gives its files as they were.
+  and `source` looks for its files here or in the verified cache.
 
 ## What a job's `tondo test` takes
 

@@ -3610,8 +3610,8 @@ fn sources_text(found: &Value) -> String {
 
 /// `tondo source <file> --from <dump|recording|executable>`: the file of a
 /// build, as it was: here if it is the same, or from the commit it was
-/// built from, which comes from its repository the first time.
-pub fn source(file: &str, from: &std::path::Path, line: u64, json: bool) -> Result<(), String> {
+/// built from, through Git only with the caller's permission.
+pub fn source(file: &str, from: &std::path::Path, line: u64, json: bool, fetch_sources: bool) -> Result<(), String> {
     use crate::roots::{Found, Roots};
     let program = from.join("program");
     let roots = match (program.is_file(), load(from)) {
@@ -3626,7 +3626,7 @@ pub fn source(file: &str, from: &std::path::Path, line: u64, json: bool) -> Resu
         Found::Same(path) => (path, "same"),
         Found::Changed(path) => (path, "changed"),
         Found::Elsewhere => {
-            let fetched = roots.fetch(file).map_err(|e| match &link {
+            let (fetched, _) = roots.fetch(file, fetch_sources).map_err(|e| match &link {
                 Some(link) => format!("{e}; it is at {link}"),
                 None => e,
             })?;

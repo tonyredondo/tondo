@@ -47,12 +47,15 @@ test('the folder names no program, and its commands wait for trust', () => {
   const { capabilities, contributes } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as {
     capabilities: { untrustedWorkspaces: { supported: unknown } };
     contributes: {
-      configuration: { properties: Record<string, { scope?: string }> };
+      configuration: { properties: Record<string, { scope?: string; default?: unknown }> };
       commands: { command: string; enablement?: string }[];
       menus: Record<string, { command: string; when: string }[]>;
     };
   };
   assert.equal(capabilities.untrustedWorkspaces.supported, 'limited');
+  const fetchSources = contributes.configuration.properties['tondo.fetchSources'];
+  assert.equal(fetchSources.scope, 'machine');
+  assert.equal(fetchSources.default, false);
   for (const setting of ['tondo.path', 'tondo.via']) {
     assert.equal(contributes.configuration.properties[setting].scope, 'machine', `${setting} names a program`);
   }

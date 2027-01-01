@@ -256,6 +256,9 @@ tondo update                        fetch again, and write tondo.lock again
   `http://` or `file://`, and for `git` also `ssh://`, `git://`,
   `user@host:path` or a path of this machine. Any other is an error at its
   line.
+- Before an HTTP download, pin an archive by `sha256` or a Git repository
+  by its full commit in `rev`. The latter also applies to `git://`.
+  A matching lock entry also works until `tondo update` refreshes it.
 - There is no central registry. A dependency is somewhere it can be fetched
   from, and the lock says what was fetched.
 - A script, which has no `tondo.toml`, names its dependencies in comments at

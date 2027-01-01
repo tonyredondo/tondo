@@ -306,11 +306,11 @@ impl Roots {
         }
     }
 
-    /// The text of `file` at its commit, from what `tondo` has of its
-    /// repository, or from there: only what that file needs, with the
-    /// credentials `git` has. It stays in the cache, under the hash of its
+    /// Look up the build's copy locally. Only the caller may allow Git to
+    /// use its credentials with the repository named by the build.
+    /// The file stays in the cache, under the hash of its
     /// repository, commit and path.
-    pub fn fetch(&self, file: &str) -> Result<PathBuf, String> {
+    pub fn fetch(&self, file: &str, fetch_sources: bool) -> Result<(PathBuf, Vec<u8>), String> {
         if !clean(file) {
             return Err(format!("`{file}` is not a name a build gives its files"));
         }
@@ -319,19 +319,17 @@ impl Roots {
         }
         let built = self.files.get(file).ok_or_else(|| format!("`{file}` is not a file of the build"))?;
         let (root, path) = self.place(file).ok_or_else(|| format!("no repository is known for {file}"))?;
-        let fetched = kept(&[&root.repository, &root.commit, &path], file, || {
+        kept(&[&root.repository, &root.commit, &path], file, built, || {
             // What fetching the dependency left in the cache, read below it.
             let checkout = crate::driver::cache_dir().join("deps").join(format!("git-{}", root.commit));
-            let bytes = match read_below(&checkout, &path) {
+            match read_below(&checkout, &path) {
                 Ok(bytes) => Ok(bytes),
-                Err(_) => from_repository(&root.repository, &root.commit, &path),
-            }?;
-            verify_hash(file, built, &bytes)?;
-            Ok(bytes)
-        })?;
-        let bytes = std::fs::read(&fetched).map_err(|e| format!("cannot read {}: {e}", fetched.display()))?;
-        verify_hash(file, built, &bytes)?;
-        Ok(fetched)
+                Err(_) if fetch_sources => from_repository(&root.repository, &root.commit, &path),
+                Err(_) => Err(format!(
+                    "{file} is not cached. If you trust the build's repository, pass --fetch-sources to allow Git to use your credentials"
+                )),
+            }
+        })
     }
 }
 
@@ -374,8 +372,16 @@ fn verify_hash(file: &str, built: &str, bytes: &[u8]) -> Result<(), String> {
 /// A copy there is read without following a link, and one written goes
 /// through a file of its own and a rename, which replaces a link at its
 /// name rather than write through it.
-fn kept(identity: &[&str], file: &str, bring: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<PathBuf, String> {
+/// Return the checked bytes alongside the path so the editor never has
+/// to reopen a name after checking what was there.
+fn kept(
+    identity: &[&str],
+    file: &str,
+    built: &str,
+    bring: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> Result<(PathBuf, Vec<u8>), String> {
     use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+    use std::io::Read;
     let sources = crate::driver::cache_dir().join("sources");
     let cannot = |what: &str, error: &dyn std::fmt::Display| format!("cannot {what} {}: {error}", sources.display());
     private(&sources).map_err(|e| cannot("make", &e))?;
@@ -390,8 +396,18 @@ fn kept(identity: &[&str], file: &str, bring: impl FnOnce() -> Result<Vec<u8>, S
     let copy = format!("{key}/{name}");
     let mut options = cap_std::fs::OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
-    if below.open_file(&copy, &options).is_err() {
-        let bytes = bring()?;
+    let cached = below.open_file(&copy, &options);
+    let missing = cached.is_err();
+    let bytes = match cached {
+        Ok(mut input) => {
+            let mut bytes = Vec::new();
+            input.read_to_end(&mut bytes).map_err(|e| cannot("read in", &e))?;
+            bytes
+        }
+        Err(_) => bring()?,
+    };
+    verify_hash(file, built, &bytes)?;
+    if missing {
         let directory = match below.unlinked(&key) {
             Ok(directory) => directory,
             Err(crate::confined::Unlinked::Link(_)) => return Err(cannot("use a link in", &key)),
@@ -399,7 +415,7 @@ fn kept(identity: &[&str], file: &str, bring: impl FnOnce() -> Result<Vec<u8>, S
         };
         crate::confined::write_beside(&directory, name.as_ref(), &bytes, None).map_err(|e| cannot("write in", &e))?;
     }
-    Ok(sources.join(copy))
+    Ok((sources.join(copy), bytes))
 }
 
 /// Makes `dir`, readable by its user alone.
@@ -411,10 +427,10 @@ fn private(dir: &Path) -> std::io::Result<()> {
 
 /// A file of the standard library, as this `tondo` has it, kept under the
 /// hash of its text.
-fn standard(name: &str) -> Result<PathBuf, String> {
+fn standard(name: &str) -> Result<(PathBuf, Vec<u8>), String> {
     let path = name.strip_suffix(".to").unwrap_or(name);
     let text = crate::stdlib::file(path).ok_or_else(|| format!("the standard library has no {name}"))?;
-    kept(&["<std>", text, name], name, || Ok(text.as_bytes().to_vec()))
+    kept(&["<std>", text, name], name, &hash(text.as_bytes()), || Ok(text.as_bytes().to_vec()))
 }
 
 /// A file at a commit: a repository without its files is cloned once, and
@@ -516,7 +532,7 @@ mod tests {
         for live in [false, true] {
             assert_eq!(recorded.find(here, file, live), Found::Lost);
         }
-        assert_eq!(recorded.fetch(file), Err(format!("`{file}` is not a file of the build")));
+        assert_eq!(recorded.fetch(file, true), Err(format!("`{file}` is not a file of the build")));
 
         let bytes = std::fs::read(here.join(file)).unwrap();
         recorded.files.insert(file.into(), hash(&bytes));
@@ -562,7 +578,7 @@ mod tests {
             if !case.clean {
                 check("is placed", table.place(name).is_some());
                 check("is found", table.find(Path::new("."), name, false) != Found::Lost);
-                check("is fetched", table.fetch(name).is_ok());
+                check("is fetched", table.fetch(name, true).is_ok());
             }
         }
         for (commit, whole, why) in COMMITS {

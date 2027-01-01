@@ -80,10 +80,18 @@ library: `tondo check` and `tondo test` work on it, and only `run` and
 and `tondo remove units` takes it out.
 A `git` address is `https://`, `http://`, `ssh://`, `git://` or `file://`,
 `user@host:path`, or the path of a repository of this machine; a `url` is
-`https://`, `http://` or `file://`, and a redirect leads only to the web.
+`https://`, `http://` or `file://`.
 Any other is an error at its line, as one that git gives to a program of its
 own, `codecommit::` or `s3://`: clone that repository, or copy it into the
 project, and depend on it with `path`.
+
+Before fetching an archive over `http://`, give its `sha256`. For a Git
+repository over `http://` or `git://`, give the full commit as `rev` (40
+or 64 hexadecimal digits). Get that value from a source you trust.
+An existing pin in `tondo.lock` for the same source also works unless
+`tondo update` is refreshing it. An archive can redirect only to HTTPS.
+Git follows no HTTP redirects. If a repository moves, update its address.
+
 `tondo.lock` pins every download; `tondo update` refreshes it. `tondo api
 --list` shows every module of the project, its dependencies and the
 standard library.

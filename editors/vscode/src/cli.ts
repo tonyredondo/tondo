@@ -62,6 +62,12 @@ export function buildFlags(at?: string): string[] {
   return config.get<string[]>('build.flags', []);
 }
 
+/** Only the user's own setting may authorize Git for a build's sources. */
+export function fetchSources(): string[] {
+  const setting = vscode.workspace.getConfiguration('tondo').inspect<boolean>('fetchSources');
+  return setting?.globalValue === true ? ['--fetch-sources'] : [];
+}
+
 /** How running programs are reached, from `tondo.via`, as `ssh host`. */
 export function via(): string[] {
   const command = vscode.workspace.getConfiguration('tondo').get<string>('via', '');

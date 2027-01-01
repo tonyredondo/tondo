@@ -8445,19 +8445,22 @@ test eachLimitOfAClient {
     assert(got.isErr())
 }
 
-fn silent(listener: net.Listener): !net.NetError {
-    let stream = listener.accept()?
-    time.sleep(time.hours(1))
-    stream.write("late")?
-}
-
+// The peer stays open and sends nothing. Set the order's long deadline on
+// the read itself: a timer on a separate task can fire before the read starts.
 test eachLimitOfARead {
     let listener = net.listen("127.0.0.1", 0)?
-    let peer = spawn silent(listener)
+    let accepting = spawn listener.accept()
     let stream = net.connect("127.0.0.1", listener.address().port)?
-    let got = stream.read(timeout: time.milliseconds(100))
-    peer.cancel()
-    assert(got.isErr())
+    let timedOut =
+        within Long {
+            match stream.read(timeout: time.milliseconds(100)) {
+                err(net.NetError.TimedOut) => true
+                _ => false
+            }
+        }?
+    let peer = accepting.wait()?
+    peer.close()?
+    assert(timedOut)
 }
 
 fn asks(url: String, out: Sender[Bool]) {

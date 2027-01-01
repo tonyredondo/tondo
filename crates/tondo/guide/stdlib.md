@@ -1044,9 +1044,12 @@ now and then, and a loop that calls nothing has no place for it.
 
 An executable keeps where its sources came from: the repository and commit of
 the program and of each dependency, without credentials, and a hash of each
-file. `tondo source <file> --from <dump>` gives a file as the build had it, from
-its repository when the one at hand is not it, and the editor opens those by
-itself, with breakpoints, as if they were here. A dump, a recording or an
+file. `tondo source <file> --from <dump>` looks for the file here and in the
+cache. For a trusted build, add `--fetch-sources` to `tondo source` or `tondo dap`
+to let Git use your credentials with the repositories the build names. The
+editor setting is `tondo.fetchSources`. A cached or downloaded file must match
+the build's hash. A dump frame shows only the name of a local file the build
+does not list. A dump, a recording or an
 executable may come from another machine, so `tondo` opens only the names of
 files a build gives, relative and with no empty, `.` or `..` part, and reads them
 below their directory without following a link out of it. A program that runs

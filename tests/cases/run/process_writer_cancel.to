@@ -1,0 +1,47 @@
+// cat cannot take all of the prefix until we read its output. The first
+// sink tells us that the write has begun. Start the drain before cancel(),
+// which waits for the task, then check every byte after the prefix.
+import std.console
+import std.gzip
+import std.io
+import std.process
+import std.zstd
+
+fn main() {
+    let prefix = "x".repeat(1000000)
+    // Enough to make zstd emit a frame without a flush.
+    let data = "hello".repeat(220000).bytes()
+    for kind in ["gzip", "zstd", "both"] {
+        let child =
+            process.command("cat").stdin(process.Input.Pipe).stdout(process.Output.Pipe).start()?
+        let input = child.stdin()
+        let output = child.stdout()
+        input.write(prefix)?
+        let (sent, seen) = io.pipe()
+        let sink = match kind {
+            "gzip" => gzip.writer(input, level: 0)
+            "zstd" => zstd.writer(input)
+            _ => input
+        }
+        let both = io.multiWriter(sent, sink)
+        let job = spawn both.writeBytes(data)
+        _ = seen.read(1)?
+        let rest = spawn output.readBytes()
+        job.cancel()
+        both.close()?
+        sink.close()?
+        input.close()?
+        let got = rest.wait()?.drop(prefix.length())
+        _ = child.wait()?
+        let plain = match kind {
+            "gzip" => gzip.decompress(got) ?? []
+            "zstd" => zstd.decompress(got) ?? []
+            _ => got
+        }
+        console.println("{kind} {plain == data}")
+    }
+}
+
+// expect-stdout: gzip true
+// expect-stdout: zstd true
+// expect-stdout: both true

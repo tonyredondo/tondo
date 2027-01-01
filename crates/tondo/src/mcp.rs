@@ -56,11 +56,11 @@ pub fn prompt_names() -> impl Iterator<Item = &'static str> {
 /// The prompt that gives the runbooks.
 const RUNBOOK: &str = "runbook";
 
-pub fn serve() -> Result<(), String> {
+pub fn serve(fetch_sources: bool) -> Result<(), String> {
     // A session whose debugger ended fails to write, instead of ending the
     // server.
     crate::serving();
-    let mut server = Server::default();
+    let mut server = Server { fetch_sources, ..Server::default() };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -96,6 +96,8 @@ fn failure(id: Value, code: i64, message: &str, data: Value) -> Value {
 
 #[derive(Default)]
 struct Server {
+    /// Set only by the person starting the server.
+    fetch_sources: bool,
     sessions: HashMap<String, Session>,
     runs: HashMap<String, Run>,
     started: u32,
@@ -480,7 +482,7 @@ impl Server {
                 let output = session.stop();
                 Ok(Reply::new(format!("session {id} ended\n{output}"), json!({ "session": id, "output": output })))
             }
-            _ => command(name, args),
+            _ => command(name, args, self.fetch_sources),
         }
     }
 
@@ -1400,7 +1402,7 @@ fn outline(symbol: &Value, depth: usize, text: &mut String) {
 
 /// A tool that is a command of `tondo`: its arguments, and its output as
 /// the result.
-fn command(name: &str, args: &Args) -> Result<Reply, String> {
+fn command(name: &str, args: &Args, fetch_sources: bool) -> Result<Reply, String> {
     let mut argv: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| argv.extend(items.iter().map(|s| s.to_string()));
     let option = |argv: &mut Vec<String>, flag: &str, key: &str| {
@@ -1733,6 +1735,12 @@ fn command(name: &str, args: &Args) -> Result<Reply, String> {
         }
         "source" => {
             push(&["source", &args.need("file")?, "--from", &args.need("from")?, "--json"]);
+            if args.flag("fetch_sources") {
+                if !fetch_sources {
+                    return Err("Git access requires starting `tondo mcp --fetch-sources` for trusted builds".into());
+                }
+                push(&["--fetch-sources"]);
+            }
             if let Some(line) = args.text("line") {
                 push(&["--line", &line]);
             }
@@ -3212,13 +3220,17 @@ that a dump keeps of a long value, and one with `unknown` may have, as one too d
     },
     Tool {
         name: "source",
-        description: "The file of a build as it was: here if it is the same, or from its repository at the build's \
-commit, which it brings the first time with the credentials of git. Gives where it is, and its page at the provider.",
+        description: "Find a file of a build here or in the verified cache. Gives its path and link.",
         kind: Kind::Reads,
         params: &[
             ("file", "string!", "The file, as a stack names it: src/main.to, or greet/src/greet.to of a dependency."),
             ("from", "string!", "The dump, recording or executable that says where it came from."),
             ("line", "integer", "The line of its page at the provider."),
+            (
+                "fetch_sources",
+                "boolean",
+                "Allow Git to use local credentials for this trusted build. Requires starting tondo mcp with --fetch-sources.",
+            ),
         ],
     },
     Tool {
@@ -3594,7 +3606,7 @@ impl Tool {
             properties.insert(name.to_string(), schema);
         }
         let annotations = match self.kind {
-            Kind::Reads => json!({ "readOnlyHint": true, "openWorldHint": false }),
+            Kind::Reads => json!({ "readOnlyHint": true, "openWorldHint": self.name == "source" }),
             Kind::Edits => json!({ "readOnlyHint": false, "destructiveHint": false }),
             Kind::Runs => json!({ "readOnlyHint": false }),
         };

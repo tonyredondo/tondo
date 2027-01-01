@@ -29,6 +29,8 @@ fn main(): !(cbor.CborError | time.TimeError | json.JsonError) {
         "f90000", "f98000", "f93c00", "fb3ff199999999999a", "f93e00", "f97bff", "fa47c35000", "f90001",
         "f9c400", "f97c00", "f97e00", "f4", "f5", "f6", "f7",
         "c074323031332d30332d32315432303a30343a30305a", "c11a514b67b0", "c1fb41d452d9ec200000",
+        "c1d71a514b67b0", "d7c11a514b67b0",
+        "c1c24101", "c1d7c34101", "c3c0c1c24101", "d7df", "d7dc", "d7d9",
         "40", "4401020304", "60", "6449455446", "62c3bc", "63e6b0b4",
         "80", "8301820203820405", "a26161016162820203", "a201020304",
         "5f42010243030405ff", "7f657374726561646d696e67ff", "9fff", "9f018202039f0405ffff",
@@ -40,6 +42,8 @@ fn main(): !(cbor.CborError | time.TimeError | json.JsonError) {
             err(error) => console.println("{vector} {error}")
         }
     }
+    let manyTags = encoding.hexDecode("d7".repeat(100000).concat("01")) ?? []
+    console.println("100,000 unknown tags {cbor.parse(manyTags)?}")
     let packet = Packet {
         id: 7
         name: "café"
@@ -81,6 +85,14 @@ fn main(): !(cbor.CborError | time.TimeError | json.JsonError) {
 // expect-stdout: c074323031332d30332d32315432303a30343a30305a "2013-03-21T20:04:00Z"
 // expect-stdout: c11a514b67b0 "2013-03-21T20:04:00Z"
 // expect-stdout: c1fb41d452d9ec200000 "2013-03-21T20:04:00.5Z"
+// expect-stdout: c1d71a514b67b0 "2013-03-21T20:04:00Z"
+// expect-stdout: d7c11a514b67b0 "2013-03-21T20:04:00Z"
+// expect-stdout: c1c24101 "1970-01-01T00:00:01Z"
+// expect-stdout: c1d7c34101 "1969-12-31T23:59:58Z"
+// expect-stdout: c3c0c1c24101 a date and time (tag 0) is not RFC 3339 text (byte 1) at $
+// expect-stdout: d7df an integer or tag has an indefinite length (byte 1) at $
+// expect-stdout: d7dc additional information 28 is reserved (byte 1) at $
+// expect-stdout: d7d9 the input ends inside a data item (byte 2) at $
 // expect-stdout: 40 ""
 // expect-stdout: 4401020304 "AQIDBA=="
 // expect-stdout: 60 ""
@@ -101,6 +113,7 @@ fn main(): !(cbor.CborError | time.TimeError | json.JsonError) {
 // expect-stdout: ff a break outside an indefinite container (byte 0) at $
 // expect-stdout: 8201 the input ends inside a data item (byte 2) at $[1]
 // expect-stdout: 1c additional information 28 is reserved (byte 0) at $
+// expect-stdout: 100,000 unknown tags 1
 // expect-stdout: a662696407646e616d6565636166c3a9667368617065738365456d707479a166436972636c65f93e00a167506f6c79676f6ea2646e616d656374726966706f696e747381a26178016179216464617461426869626174c074323031332d30332d32315432303a30343a30305a646e6f7465f6
 // expect-stdout: {"id":7,"name":"café","shapes":["Empty",{"Circle":1.5},{"Polygon":{"name":"tri","points":[{"x":1,"y":-2}]}}],"data":"aGk=","at":"2013-03-21T20:04:00Z","note":null}
 // expect-stdout: a361620161610262616103 a361610261620162616103

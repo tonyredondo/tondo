@@ -7,7 +7,7 @@ import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { exec, temporary, via } from './cli';
+import { exec, fetchSources, temporary, via } from './cli';
 import { start } from './process';
 import { ApiChange, Failure, apiMarks, apiSummary, counterRows, dumpPage, failureMarks, logpointArgs, running, traced } from './report';
 
@@ -421,7 +421,7 @@ async function dumpReport(uri?: vscode.Uri): Promise<void> {
   void vscode.commands.executeCommand('tondo.useDump', file);
   panel.onDidDispose(() => void vscode.commands.executeCommand('tondo.useDump', null));
   panel.webview.onDidReceiveMessage(async (asked: { file: string; line: number }) => {
-    const found = await exec(['source', asked.file, '--from', file, '--json'], cwd);
+    const found = await exec(['source', asked.file, '--from', file, ...fetchSources(), '--json'], cwd);
     if (found.code !== 0) {
       void vscode.window.showErrorMessage(found.stderr.trim() || `${asked.file} is not here`);
       return;

@@ -831,7 +831,6 @@ fn names_from_a_dump_reach_the_disk_by_a_path_only_where_they_say_why() {
             "what `source_for_editor` gives: a file of a program that runs here, or one it found below its directory",
         ),
         ("debug.rs", "source_line", 1, "what `source_for_editor` gives, as `line_text`"),
-        ("dap.rs", "source_text", 1, "the cache's copy that `Roots::fetch` gives"),
         (
             "observe.rs",
             "dump_test",

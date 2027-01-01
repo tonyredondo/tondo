@@ -87,6 +87,12 @@
           "default": "",
           "markdownDescription": "The `tondo` executable, or the directory it is in, as a download's `bin` or the download itself; an absolute path, where `~` is your home. A folder's own settings cannot give it. Empty: the one on `PATH`, or in `~/.cargo/bin` or `~/.local/bin`."
         },
+        "tondo.fetchSources": {
+          "type": "boolean",
+          "scope": "machine",
+          "default": false,
+          "markdownDescription": "Allow the debugger and dump reports to fetch missing sources with Git. Enable only for builds you trust. Git can use your credentials with repositories named by the build. Local files and verified cached copies work without this setting."
+        },
         "tondo.lsp.inlayHints": {
           "type": "boolean",
           "default": true,
