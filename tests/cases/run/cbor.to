@@ -30,6 +30,7 @@ fn main(): !(cbor.CborError | time.TimeError | json.JsonError) {
         "f9c400", "f97c00", "f97e00", "f4", "f5", "f6", "f7",
         "c074323031332d30332d32315432303a30343a30305a", "c11a514b67b0", "c1fb41d452d9ec200000",
         "c1d71a514b67b0", "d7c11a514b67b0",
+        "c1c24101", "c1d7c34101", "c3c0c1c24101", "d7df", "d7dc", "d7d9",
         "40", "4401020304", "60", "6449455446", "62c3bc", "63e6b0b4",
         "80", "8301820203820405", "a26161016162820203", "a201020304",
         "5f42010243030405ff", "7f657374726561646d696e67ff", "9fff", "9f018202039f0405ffff",
@@ -86,6 +87,12 @@ fn main(): !(cbor.CborError | time.TimeError | json.JsonError) {
 // expect-stdout: c1fb41d452d9ec200000 "2013-03-21T20:04:00.5Z"
 // expect-stdout: c1d71a514b67b0 "2013-03-21T20:04:00Z"
 // expect-stdout: d7c11a514b67b0 "2013-03-21T20:04:00Z"
+// expect-stdout: c1c24101 "1970-01-01T00:00:01Z"
+// expect-stdout: c1d7c34101 "1969-12-31T23:59:58Z"
+// expect-stdout: c3c0c1c24101 a date and time (tag 0) is not RFC 3339 text (byte 1) at $
+// expect-stdout: d7df an integer or tag has an indefinite length (byte 1) at $
+// expect-stdout: d7dc additional information 28 is reserved (byte 1) at $
+// expect-stdout: d7d9 the input ends inside a data item (byte 2) at $
 // expect-stdout: 40 ""
 // expect-stdout: 4401020304 "AQIDBA=="
 // expect-stdout: 60 ""

@@ -1,10 +1,10 @@
 #!/bin/sh
 # Installs `tondo` from this repository and sets it up for the coding
 # agents and the editors of this machine: builds it, or without Rust
-# downloads the latest build of main that passed CI, puts it in a directory
-# of programs, and runs `tondo setup`, which checks it, gives Claude Code
-# and Codex the Tondo skill and `tondo mcp`, and installs the Tondo
-# extension in VS Code, Cursor, VSCodium and Windsurf. Running it again
+# downloads the latest verified canonical build of main that passed CI, puts
+# it in a directory of programs, and runs `tondo setup`, which checks it,
+# gives Claude Code and Codex the Tondo skill and `tondo mcp`, and installs
+# the Tondo extension in VS Code, Cursor, VSCodium and Windsurf. Running it again
 # updates all of it.
 #
 #   sh dist/install.sh [<bin dir>]
@@ -53,12 +53,41 @@ elif command -v gh >/dev/null; then
         esac
         ;;
     esac
-    run=$(gh run list -R tonyredondo/tondo -b main -s success -w CI -L 1 --json databaseId -q '.[0].databaseId') ||
+    repository=tonyredondo/tondo
+    trusted=$(gh api -X GET "repos/$repository/actions/workflows/ci.yml/runs" \
+        -f branch=main -f event=push -f status=success -f per_page=20 \
+        --jq '.workflow_runs | map(select(.event == "push" and .head_branch == "main"
+            and .head_repository.full_name == "tonyredondo/tondo" and .status == "completed"
+            and .conclusion == "success")) | .[0] | select(. != null) | "\(.id) \(.head_sha)"') ||
         fail "gh cannot list the builds of tondo: sign in with \`gh auth login\` and run this again"
-    say "downloading the latest build of main for $target"
-    gh run download "$run" -R tonyredondo/tondo -n "tondo-$target" -D "$work" ||
+    case $trusted in
+    *' '*) run=${trusted%% *}; commit=${trusted#* } ;;
+    *) fail "gh found no successful canonical push to main: run this again after CI passes" ;;
+    esac
+    case $run in '' | *[!0-9]*) fail "gh returned an invalid build of tondo" ;; esac
+    case $commit in '' | *[!0-9a-f]*) fail "gh returned an invalid commit for the build of tondo" ;; esac
+    [ "${#commit}" = 40 ] || fail "gh returned an invalid commit for the build of tondo"
+    say "downloading the latest verified build of main for $target"
+    gh run download "$run" -R "$repository" -n "tondo-$target" -D "$work" ||
         fail "gh cannot download the build: sign in with \`gh auth login\` and run this again"
-    tar -xzf "$work/tondo-$target.tar.gz" -C "$work"
+    artifact="$work/tondo-$target.tar.gz"
+    [ -f "$artifact" ] || fail "the downloaded build has no pack for $target"
+    if [ ! -f "$artifact.commit" ] || ! recorded=$(cat "$artifact.commit") || [ "$recorded" != "$commit" ]; then
+        fail "the downloaded build is not bound to its source commit"
+    fi
+    if [ ! -f "$artifact.sha256" ] || ! expected=$(cat "$artifact.sha256"); then
+        fail "the downloaded build has no SHA-256 digest"
+    fi
+    if command -v sha256sum >/dev/null; then
+        actual=$(sha256sum "$artifact")
+    elif command -v shasum >/dev/null; then
+        actual=$(shasum -a 256 "$artifact")
+    else
+        fail "SHA-256 verification needs sha256sum or shasum"
+    fi
+    actual=${actual%% *}
+    [ "$actual" = "$expected" ] || fail "the downloaded build does not match its SHA-256 digest"
+    tar -xzf "$artifact" -C "$work"
     built="$work/tondo-$target/bin/tondo"
     bin="${1:-$HOME/.local/bin}"
 else

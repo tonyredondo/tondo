@@ -183,8 +183,34 @@ impl Decoder<'_> {
 
     /// Reads the next scalar, or opens a container; `None` after a break.
     fn item(&mut self) -> Result<Option<Item>, Failure> {
-        let at = self.at;
-        let head = self.take(1)?[0];
+        let mut head = self.take(1)?[0];
+        if head >> 5 != 6 {
+            return self.untagged(head);
+        }
+
+        // Unknown tags leave the item unchanged. Of the others, at most
+        // two can succeed, from bytes to an integer and then to a date.
+        // Keep the third for its error, including the original byte offset.
+        let mut tags = [None; 3];
+        while head >> 5 == 6 {
+            let at = self.at - 1;
+            let Some(tag) = self.argument(head & 0x1f, at)? else {
+                return self.fail(format!("an integer or tag has an indefinite length (byte {at})"));
+            };
+            if tag <= 3 {
+                tags = [Some((tag, at)), tags[0], tags[1]];
+            }
+            head = self.take(1)?[0];
+        }
+        let mut item = self.untagged(head)?;
+        for (tag, at) in tags.into_iter().flatten() {
+            item = self.semantic_tag(tag, at, item)?;
+        }
+        Ok(item)
+    }
+
+    fn untagged(&mut self, head: u8) -> Result<Option<Item>, Failure> {
+        let at = self.at - 1;
         let (major, info) = (head >> 5, head & 0x1f);
         if head == 0xff {
             return match self.frames.last() {
@@ -238,7 +264,7 @@ impl Decoder<'_> {
                 // A container has no scalar to place.
                 return Ok(None);
             }
-            6 => return self.tagged(definite(self, argument)?, at),
+            6 => unreachable!("item has read all tags"),
             _ => match info {
                 20 => Item::Bool(false),
                 21 => Item::Bool(true),
@@ -249,32 +275,6 @@ impl Decoder<'_> {
                 _ => return self.fail(format!("the simple value {info} is not one this reads (byte {at})")),
             },
         }))
-    }
-
-    /// A tagged item: dates and times, integers in bytes, or the item. Read
-    /// consecutive tags before their item so their count does not consume the
-    /// native stack. Unknown tags need no entry: they leave the item unchanged.
-    fn tagged(&mut self, tag: u64, at: usize) -> Result<Option<Item>, Failure> {
-        let mut tags = Vec::new();
-        if tag <= 3 {
-            tags.push((tag, at));
-        }
-        while self.input.get(self.at).is_some_and(|&head| head >> 5 == 6) {
-            let at = self.at;
-            let head = self.take(1)?[0];
-            let Some(tag) = self.argument(head & 0x1f, at)? else {
-                return self.fail(format!("an integer or tag has an indefinite length (byte {at})"));
-            };
-            if tag <= 3 {
-                tags.push((tag, at));
-            }
-        }
-
-        let mut item = self.item()?;
-        for (tag, at) in tags.into_iter().rev() {
-            item = self.semantic_tag(tag, at, item)?;
-        }
-        Ok(item)
     }
 
     fn semantic_tag(&mut self, tag: u64, at: usize, item: Option<Item>) -> Result<Option<Item>, Failure> {
@@ -313,7 +313,7 @@ impl Decoder<'_> {
                 }
                 _ => self.fail(format!("an integer (tag {tag}) is not a byte string (byte {at})")),
             },
-            _ => Ok(item),
+            _ => unreachable!("item keeps only tags 0 to 3"),
         }
     }
 
