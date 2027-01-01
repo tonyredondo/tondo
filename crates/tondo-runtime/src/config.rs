@@ -16,6 +16,11 @@ pub(crate) struct Config {
     /// `TONDO_DIAGNOSTICS`: `1` listens for the tools on a socket and counts
     /// for them; `0` does not, even in a live build.
     pub(crate) diagnostics: Option<OsString>,
+    /// `TONDO_DIAGNOSTICS_FD`: a descriptor from which the runtime takes the
+    /// independent 256-bit `observe` and `control` capabilities a tool must
+    /// present before the program answers it. `tondo` gives them to programs
+    /// it starts.
+    pub(crate) diagnostics_fd: Option<String>,
     /// `TONDO_DUMP`: the directory a dump goes to, and with it a dump at
     /// `kill -QUIT` and the events a dump keeps; `off` or `0`, no dump of a
     /// crash; unset, a crash's dump in the user's cache.
@@ -179,6 +184,7 @@ impl Config {
         let check = |name| if checks { Some(OsString::from("1")) } else { os(name) };
         Config {
             diagnostics: os("TONDO_DIAGNOSTICS"),
+            diagnostics_fd: text("TONDO_DIAGNOSTICS_FD"),
             dump: os("TONDO_DUMP"),
             dump_when: text("TONDO_DUMP_WHEN"),
             dump_values: os("TONDO_DUMP_VALUES"),

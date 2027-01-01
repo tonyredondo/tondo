@@ -2,9 +2,13 @@
 
 A program runs, it is not as fast as it should be, or nobody is sure what it
 is at, and stopping it is not an option. A program started with
-`TONDO_DIAGNOSTICS=1` in its environment answers questions as it runs, and
-pays nothing until one is asked; a session of `run_start` and a debug build
-answer too.
+`TONDO_DIAGNOSTICS=1` in its environment answers questions as it runs. Give
+it and the tools independent 256-bit hexadecimal `observe` and `control`
+capabilities through an inherited descriptor named by `TONDO_DIAGNOSTICS_FD`,
+kept out of process environments and arguments. `ps` and `counters` need only
+`observe`; every command that inspects program state or changes it needs
+`control`. A session of `run_start` and a debug build receive random ones
+automatically. It pays nothing until a question is asked.
 
 ```tondo file=mailer.to
 import std.console
@@ -106,7 +110,10 @@ It works on Linux, in a release build too, as the one in production is.
 
 ```sh linux
 tondo build mailer.to --output mailer
-TONDO_DIAGNOSTICS=1 ./mailer > mailer.log 2>&1 &
+control="$(openssl rand -hex 32)"
+observe="$(openssl rand -hex 32)"
+capabilities="$(printf 'control %s\nobserve %s\n' "$control" "$observe")"
+TONDO_DIAGNOSTICS=1 TONDO_DIAGNOSTICS_FD=3 ./mailer 3<<<"$capabilities" > mailer.log 2>&1 &
 echo $! > mailer.pid
 timeout 30 sh -c 'until grep -q sending mailer.log; do sleep 0.1; done'
 ```
@@ -115,9 +122,11 @@ timeout 30 sh -c 'until grep -q sending mailer.log; do sleep 0.1; done'
 braces, and `if` what must hold for a time to count: here, only the mails
 that take long. It ends after `max` times or `seconds`.
 
-```mcp linux
-logpoint {"program": "mailer", "place": "mailer.to:8", "if": "job.size > 100", "text": "mail {job.id} takes {job.size} ms", "max": 2, "seconds": 20}
-=> takes 200 ms
+```sh linux
+TONDO_DIAGNOSTICS_FD=3 tondo logpoint mailer mailer.to:8 \
+  "mail {job.id} takes {job.size} ms" --if "job.size > 100" --max 2 --for 20 \
+  3<<<"$capabilities"
+# mail 10 takes 200 ms
 ```
 
 Every tenth mail takes forty times what the others take, which is where the

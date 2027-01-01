@@ -496,15 +496,16 @@ impl Server {
             argv.push("--".into());
             argv.extend(program_args);
         }
-        let mut child = Command::new(tondo()?)
+        let mut command = Command::new(tondo()?);
+        command
             .args(&argv)
             .env("TONDO_PANIC_FORMAT", "json")
             .env("TONDO_LIVE_HOLD", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()
+            .process_group(0);
+        let mut child = crate::observe::spawn(&mut command)
             .map_err(|e| format!("cannot run tondo {}: {e}", argv.join(" ")))?;
         let gather = |stream: Box<dyn Read + Send>| {
             let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -571,12 +572,13 @@ impl Server {
             argv.push("--".into());
             argv.extend(program_args);
         }
-        let mut child = Command::new(tondo()?)
+        let mut command = Command::new(tondo()?);
+        command
             .args(&argv)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stderr(Stdio::piped());
+        let mut child = crate::observe::spawn(&mut command)
             .map_err(|e| format!("cannot start `tondo debug`: {e}"))?;
         let (send, lines) = mpsc::channel();
         let stdout = child.stdout.take().expect("piped");
@@ -2071,13 +2073,13 @@ fn execute(argv: &[String], stdin: Option<String>, timeout: Option<Duration>) ->
             })
         };
     }
-    let mut child = command
+    command
         .args(argv)
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
+        .process_group(0);
+    let mut child = crate::observe::spawn(&mut command)
         .map_err(|e| format!("cannot run tondo {}: {e}", argv.join(" ")))?;
     if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
         std::thread::spawn(move || pipe.write_all(input.as_bytes()));

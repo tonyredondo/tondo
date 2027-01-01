@@ -413,7 +413,12 @@ in a task spawned at:
 ## Watch a running program
 
 A program started with `TONDO_DIAGNOSTICS=1` can be watched by its name or
-its process ID. Without it, the program opens nothing and counts nothing.
+its process ID. Give it and each tool the same independent 256-bit
+`observe` and `control` capabilities through an inherited descriptor named
+by `TONDO_DIAGNOSTICS_FD`; `ps` and `counters` need only `observe`, and tools
+that inspect or change program state need `control`. Programs a tool starts
+receive random capabilities automatically. Without diagnostics, the program
+opens nothing and counts nothing.
 
 ```text
 tondo ps                          the programs there are

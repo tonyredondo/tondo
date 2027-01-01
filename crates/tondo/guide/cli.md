@@ -169,7 +169,11 @@ tondo clean --list                what each part of the cache holds, emptying no
 ## Observe a running program
 
 A program started with `TONDO_DIAGNOSTICS=1`, or a debug build, can be
-observed by its process ID or name:
+observed by its process ID or name. A separately started program and its
+tools take the same independent 256-bit `observe` and `control` capabilities
+through an inherited descriptor named by `TONDO_DIAGNOSTICS_FD`; `ps` and
+`counters` need only `observe`, while the other tools need `control`. `tondo`
+gives programs it starts random capabilities automatically:
 
 ```text
 tondo ps                          the programs there are, and those that do not answer

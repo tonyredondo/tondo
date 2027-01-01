@@ -8,6 +8,29 @@ use std::time::{Duration, Instant};
 
 pub mod confinement;
 
+/// The independent capabilities shared only by programs and tools inside a
+/// test. Production invocations generate their own 256-bit values.
+pub const DIAGNOSTICS_CONTROL: &str = "6716e36d49c240b5145057802ac9cb1082d9b62e521e83b3544921198aee61ef";
+pub const DIAGNOSTICS_OBSERVE: &str = "ebbc6bde98101f3be314cd35f76352a941f27281840f5967a1536856cbe3458a";
+
+/// An unlinked file every test command inherits. `pread` lets each child take
+/// the capability without advancing the descriptor shared by the test suite.
+fn diagnostics_fd() -> std::os::fd::RawFd {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    static AUTHENTICATION: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+    AUTHENTICATION
+        .get_or_init(|| {
+            let path = std::env::temp_dir().join(format!("tondo-test-diagnostics-{}", std::process::id()));
+            let mut file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).unwrap();
+            writeln!(file, "control {DIAGNOSTICS_CONTROL}").unwrap();
+            writeln!(file, "observe {DIAGNOSTICS_OBSERVE}").unwrap();
+            std::fs::remove_file(path).unwrap();
+            file
+        })
+        .as_raw_fd()
+}
+
 /// The cache every program the tests run keeps its files in: kept builds,
 /// the runtime's archives, the compilers `--compiler` builds and a crash's
 /// dump. One for every test binary of the checkout, under the target's
@@ -39,8 +62,42 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
         }
     });
     let mut command = std::process::Command::new(program);
-    command.env("XDG_CACHE_HOME", cache()).env("TONDO_TEST_LOST", CAP.as_secs().to_string());
+    let fd = diagnostics_fd();
     command
+        .env("XDG_CACHE_HOME", cache())
+        .env("TONDO_TEST_LOST", CAP.as_secs().to_string())
+        .env("TONDO_DIAGNOSTICS_FD", fd.to_string());
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        command.pre_exec(move || {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
+}
+
+/// Authenticates a test's direct connection to a program's diagnostics
+/// socket, as `tondo` does before sending its first request.
+pub fn authenticate_diagnostics(stream: &mut std::os::unix::net::UnixStream) {
+    authenticate_diagnostics_as(stream, "control", DIAGNOSTICS_CONTROL);
+}
+
+/// Authenticates with the test's read-only telemetry authority.
+pub fn observe_diagnostics(stream: &mut std::os::unix::net::UnixStream) {
+    authenticate_diagnostics_as(stream, "observe", DIAGNOSTICS_OBSERVE);
+}
+
+fn authenticate_diagnostics_as(stream: &mut std::os::unix::net::UnixStream, kind: &str, capability: &str) {
+    use std::io::{BufRead, Write};
+    writeln!(stream, "authenticate {kind} {capability}").unwrap();
+    let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+    let mut reply = String::new();
+    reader.read_line(&mut reply).unwrap();
+    assert_eq!(reply, "{\"authenticated\":true}\n");
 }
 
 /// Has a command start with the signals that end a program as they are by

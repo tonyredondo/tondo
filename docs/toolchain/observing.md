@@ -24,14 +24,27 @@ example, with what they printed.
 ## Turning it on
 
 ```sh
-TONDO_DIAGNOSTICS=1 ./todo 8080
+control="$(openssl rand -hex 32)"
+observe="$(openssl rand -hex 32)"
+capabilities="$(printf 'control %s\nobserve %s\n' "$control" "$observe")"
+TONDO_DIAGNOSTICS=1 TONDO_DIAGNOSTICS_FD=3 ./todo 8080 3<<<"$capabilities" &
+TONDO_DIAGNOSTICS_FD=3 tondo ps 3<<<"observe $observe"
 ```
 
 A program started with `TONDO_DIAGNOSTICS=1` in its environment can be
 watched, by its process ID or by its name. Without it the program opens
 nothing and counts nothing: there is no port, no agent and no cost in a
 program nobody is looking at. With it, the commands below reach it from
-the same machine.
+the same machine when they have the matching 256-bit diagnostics capability.
+The descriptor has lines named `observe` and `control`. `ps` and `counters`
+need only `observe`; inspection, debugging and mutation require `control`.
+Keep the shell variables unexported and give them only through the inherited
+descriptor named by `TONDO_DIAGNOSTICS_FD`, so another process of the same user
+cannot take over the session. Programs that `tondo trace`, `tondo profile` or
+`tondo debug` starts receive new random capabilities automatically.
+For a separately started program, give `observe $observe` to each `ps` or
+`counters` invocation as above, and give `$capabilities` to every other
+command. The examples below leave that repeated descriptor redirection out.
 
 ## What is running: ps
 
@@ -743,7 +756,10 @@ tondo: `docker exec -i -e PATH=/ ticker-2 tondo relay ticker` did not reach the 
 
 The program must have `TONDO_DIAGNOSTICS=1` or `TONDO_DUMP` in its
 environment, as on any machine, and a directory for temporary files that
-it can write: with none, it says that the tools cannot reach it.
+it can write: with none, it says that the tools cannot reach it. Give the
+program and the local `tondo` command the same capabilities through the
+descriptor named by `TONDO_DIAGNOSTICS_FD`; the relay carries the capability
+its command needs inside its standard-input channel rather than in an argument.
 
 ## Changing it while it runs
 

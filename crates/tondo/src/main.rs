@@ -1404,11 +1404,14 @@ fn doc_test_command(args: &[OsString]) -> Result<ExitCode, String> {
 
 /// Lists the running Tondo programs.
 fn ps_command(args: &[OsString]) -> Result<ExitCode, String> {
-    let json = match args {
-        [] => false,
-        [flag] if flag == "--json" => true,
-        _ => return Err(format!("ps takes only --json\n{USAGE}")),
-    };
+    let mut json = false;
+    for flag in args {
+        match flag.to_str() {
+            Some("--json") => json = true,
+            Some("--capability-stdin") => tondo::observe::accept_capability()?,
+            _ => return Err(format!("ps takes only --json\n{USAGE}")),
+        }
+    }
     tondo::observe::ps(json).map(|()| ExitCode::SUCCESS)
 }
 
@@ -3496,13 +3499,14 @@ fn record_run(
     });
     tondo::debug::write_run(dir, &run).map_err(cannot)?;
     catch_endings();
-    let mut child = std::process::Command::new(&program)
+    let mut command = std::process::Command::new(&program);
+    command
         .args(program_args)
         .env("TONDO_RT_RECORD", dir.join("calls"))
         .env("TONDO_RT_SCHEDULE", format!("{seed:x}"))
         .envs(last.map(|ms| ("TONDO_RT_RECORD_LAST", ms.to_string())))
-        .envs(hold.as_ref().map(|(ms, _)| ("TONDO_RT_RECORD_HOLD", ms.to_string())))
-        .spawn()
+        .envs(hold.as_ref().map(|(ms, _)| ("TONDO_RT_RECORD_HOLD", ms.to_string())));
+    let mut child = tondo::observe::spawn(&mut command)
         .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
     // Ctrl-C and Ctrl-\ are the program's to handle; the recording ends with
     // it, and with SIGTERM or SIGHUP of `tondo`, which reach the program too.
@@ -3620,8 +3624,9 @@ fn watch(path: &Path, program_args: &[OsString], options: &BuildOptions) -> Resu
         };
         // A panic waits for a fix: this is what saves it.
         command.env("TONDO_LIVE_HOLD", "1");
-        let child =
-            command.args(program_args).spawn().map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
+        command.args(program_args);
+        let child = tondo::observe::spawn(&mut command)
+            .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
         pass_endings_on(&child);
         Ok(Some(child))
     };
@@ -3801,7 +3806,11 @@ fn exec(executable: &Path, args: &[OsString]) -> Result<ExitCode, String> {
     use std::os::unix::process::CommandExt;
     // Nothing of this process ends by itself then.
     drop(driver::Temporaries);
-    let error = std::process::Command::new(executable).args(args).exec();
+    let mut command = std::process::Command::new(executable);
+    command.args(args);
+    let _authentication = tondo::observe::authenticates(&mut command)
+        .map_err(|e| format!("cannot authenticate {}: {e}", executable.display()))?;
+    let error = command.exec();
     Err(format!("cannot execute {}: {error}", executable.display()))
 }
 

@@ -9,6 +9,204 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub(crate) const CAPABILITY_FD_ENV: &str = "TONDO_DIAGNOSTICS_FD";
+static CAPABILITIES: std::sync::OnceLock<Capabilities> = std::sync::OnceLock::new();
+
+#[derive(Default, PartialEq, Eq)]
+struct Capabilities {
+    control: Option<String>,
+    observe: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Access {
+    Observe,
+    Control,
+}
+
+/// The independent capabilities this invocation gives every program it starts
+/// and presents to every program it observes or controls. A separately started
+/// program takes them from an inherited descriptor whose number alone is in
+/// its environment.
+fn capabilities() -> &'static Capabilities {
+    CAPABILITIES.get_or_init(|| {
+        std::env::var(CAPABILITY_FD_ENV)
+            .ok()
+            .as_deref()
+            .and_then(capabilities_from)
+            .unwrap_or_else(new_capabilities)
+    })
+}
+
+fn capabilities_from(number: &str) -> Option<Capabilities> {
+    use std::os::fd::RawFd;
+    let fd = number.parse::<RawFd>().ok().filter(|fd| *fd > 2)?;
+    let mut bytes = [0u8; 147];
+    let first = unsafe { libc::pread(fd, bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+    let count = if first >= 0 {
+        first as usize
+    } else {
+        let mut count = 0;
+        while count < bytes.len() {
+            let mut polled = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            if unsafe { libc::poll(&mut polled, 1, 0) } <= 0 || polled.revents == 0 {
+                break;
+            }
+            let read = unsafe { libc::read(fd, bytes[count..].as_mut_ptr().cast(), bytes.len() - count) };
+            if read == 0 {
+                break;
+            }
+            if read < 0 {
+                unsafe { libc::close(fd) };
+                return None;
+            }
+            count += read as usize;
+        }
+        count
+    };
+    unsafe { libc::close(fd) };
+    if count == bytes.len() {
+        return None;
+    }
+    parse_capabilities(std::str::from_utf8(&bytes[..count]).ok()?)
+}
+
+fn parse_capabilities(text: &str) -> Option<Capabilities> {
+    let mut capabilities = Capabilities::default();
+    for line in text.lines() {
+        let (kind, value) = line.split_once(' ')?;
+        if !valid_capability(value) {
+            return None;
+        }
+        let capability = match kind {
+            "control" => &mut capabilities.control,
+            "observe" => &mut capabilities.observe,
+            _ => return None,
+        };
+        if capability.replace(value.to_string()).is_some() {
+            return None;
+        }
+    }
+    if capabilities.control.is_some() && capabilities.control == capabilities.observe {
+        return None;
+    }
+    (capabilities.control.is_some() || capabilities.observe.is_some()).then_some(capabilities)
+}
+
+fn valid_capability(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn new_capability() -> String {
+    use ring::rand::SecureRandom;
+    let mut random = [0u8; 32];
+    ring::rand::SystemRandom::new().fill(&mut random).expect("the system's entropy");
+    random.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn new_capabilities() -> Capabilities {
+    let control = new_capability();
+    let mut observe = new_capability();
+    while observe == control {
+        observe = new_capability();
+    }
+    Capabilities { control: Some(control), observe: Some(observe) }
+}
+
+impl Capabilities {
+    fn credential(&self, access: Access) -> Option<(Access, &str)> {
+        match access {
+            Access::Observe => self
+                .observe
+                .as_deref()
+                .map(|capability| (Access::Observe, capability))
+                .or_else(|| self.control.as_deref().map(|capability| (Access::Control, capability))),
+            Access::Control => self.control.as_deref().map(|capability| (Access::Control, capability)),
+        }
+    }
+
+    fn encoded(&self) -> String {
+        let mut encoded = String::new();
+        if let Some(control) = &self.control {
+            encoded.push_str(&format!("control {control}\n"));
+        }
+        if let Some(observe) = &self.observe {
+            encoded.push_str(&format!("observe {observe}\n"));
+        }
+        encoded
+    }
+
+    fn strongest(&self) -> Access {
+        if self.control.is_some() { Access::Control } else { Access::Observe }
+    }
+}
+
+fn authentication(access: Access) -> std::io::Result<String> {
+    let (access, capability) = capabilities().credential(access).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the diagnostics capability is read-only")
+    })?;
+    let access = match access {
+        Access::Observe => "observe",
+        Access::Control => "control",
+    };
+    Ok(format!("authenticate {access} {capability}"))
+}
+
+/// Keeps open the descriptor a child inherits until its command has spawned.
+pub struct Authentication {
+    _stream: std::os::unix::net::UnixStream,
+}
+
+/// Gives a program `tondo` starts this invocation's diagnostics capability
+/// without exposing it in the child's environment or arguments.
+pub fn authenticates(command: &mut std::process::Command) -> std::io::Result<Authentication> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let (mut writer, reader) = std::os::unix::net::UnixStream::pair()?;
+    writer.write_all(capabilities().encoded().as_bytes())?;
+    drop(writer);
+    let fd = reader.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // Clear close-on-exec only in this child, so another thread cannot leak
+    // the capability into a process it happens to spawn at the same time.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.env(CAPABILITY_FD_ENV, fd.to_string());
+    Ok(Authentication { _stream: reader })
+}
+
+/// Spawns a command with an inherited diagnostics capability.
+pub fn spawn(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    let _authentication = authenticates(command)?;
+    command.spawn()
+}
+
+/// Takes a capability from a protected pipe, before a relay or remote `ps`
+/// starts any thread. The capability stays out of the remote command line.
+pub fn accept_capability() -> Result<(), String> {
+    let mut authentication = String::new();
+    std::io::stdin()
+        .read_line(&mut authentication)
+        .map_err(|e| format!("cannot read the diagnostics capability: {e}"))?;
+    let capability = authentication
+        .strip_prefix("authenticate ")
+        .and_then(parse_capabilities)
+        .ok_or("the tool was not given a valid diagnostics capability")?;
+    if CAPABILITIES.get().is_some_and(|existing| existing == &capability) {
+        return Ok(());
+    }
+    CAPABILITIES.set(capability).map_err(|_| "the tool's diagnostics capability was already set")
+}
+
 pub(crate) fn directory() -> PathBuf {
     std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() }))
 }
@@ -117,10 +315,25 @@ fn to_tell(usual: Duration) -> Duration {
 impl Program {
     /// A connection to the program, which has `wait` to have room for it.
     fn connect(pid: u32, wait: Duration) -> std::io::Result<Program> {
+        Self::connect_as(pid, wait, Access::Control)
+    }
+
+    /// A connection authenticated for `access`.
+    fn connect_as(pid: u32, wait: Duration, access: Access) -> std::io::Result<Program> {
         let path = elsewhere(pid).then(|| socket_elsewhere(pid)).flatten();
-        let stream = connected(&path.unwrap_or_else(|| directory().join(pid.to_string())), wait)?;
+        let mut stream = connected(&path.unwrap_or_else(|| directory().join(pid.to_string())), wait)?;
         stream.set_read_timeout(Some(ANSWERS))?;
-        let reader = BufReader::new(stream.try_clone()?);
+        let mut reader = BufReader::new(stream.try_clone()?);
+        writeln!(stream, "{}", authentication(access)?)?;
+        let mut reply = String::new();
+        reader.read_line(&mut reply)?;
+        let authenticated = serde_json::from_str::<Value>(&reply).is_ok_and(|reply| reply["authenticated"] == true);
+        if !authenticated {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "diagnostics authentication failed; give TONDO_DIAGNOSTICS_FD the program's capability",
+            ));
+        }
         Ok(Program { pid, reader, writer: stream, via: None, here: alive(pid), ended: false, patience: None })
     }
 
@@ -246,7 +459,7 @@ fn reached_again(via: &Via, until: std::time::Instant) -> Reached {
     std::thread::spawn(move || {
         // Nobody waits longer than this for it, which needs no word.
         let mut wait = Wait { says: Some(String::new()), ..Wait::default() };
-        let again = through(input, output, || None, &command, &name);
+        let again = through(input, output, || None, &command, &name, capabilities().strongest());
         let _ = says.send(match again.map(|mut program| program.answer("info", &mut wait)) {
             Ok(Some(_)) => Reached::Answers,
             Ok(None) => Reached::Cut,
@@ -400,7 +613,7 @@ fn running() -> (Vec<Value>, Vec<u32>) {
 /// soon, as one that is stopped, which must not hold the list up.
 fn listed(pid: u32) -> std::io::Result<Option<Value>> {
     const SOON: Duration = Duration::from_millis(500);
-    let mut program = match Program::connect(pid, SOON) {
+    let mut program = match Program::connect_as(pid, SOON, Access::Observe) {
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
         connected => connected?,
     };
@@ -449,12 +662,18 @@ pub fn ps(json: bool) -> Result<(), String> {
     if let Some(command) = VIA.get() {
         let words: Vec<&str> = command.split_whitespace().collect();
         let (program, arguments) = words.split_first().ok_or("--via takes the command that reaches the programs")?;
-        let status = std::process::Command::new(program)
+        let mut child = std::process::Command::new(program)
             .args(arguments)
-            .args(["tondo", "ps"])
+            .args(["tondo", "ps", "--capability-stdin"])
             .args(json.then_some("--json"))
-            .status()
+            .stdin(std::process::Stdio::piped())
+            .spawn()
             .map_err(|e| format!("cannot run `{command}`: {e}"))?;
+        let mut input = child.stdin.take().expect("piped");
+        writeln!(input, "{}", authentication(Access::Observe).map_err(|e| e.to_string())?)
+            .map_err(|e| format!("cannot authenticate through `{command}`: {e}"))?;
+        drop(input);
+        let status = child.wait().map_err(|e| format!("cannot wait for `{command}`: {e}"))?;
         return if status.success() { Ok(()) } else { Err(format!("`{command} tondo ps` failed")) };
     }
     let (programs, silent) = running();
@@ -540,14 +759,23 @@ pub(crate) fn connect(name: &str) -> Result<Program, String> {
     connect_via(name, VIA.get().map(String::as_str))
 }
 
+fn connect_observe(name: &str) -> Result<Program, String> {
+    connect_via_as(name, VIA.get().map(String::as_str), Access::Observe)
+}
+
 /// A connection to the program `name`, here or where `via` reaches.
 pub(crate) fn connect_via(name: &str, via: Option<&str>) -> Result<Program, String> {
+    connect_via_as(name, via, Access::Control)
+}
+
+fn connect_via_as(name: &str, via: Option<&str>, access: Access) -> Result<Program, String> {
     if let Some(command) = via {
-        return self::via(command, name);
+        return via_as(command, name, access);
     }
     let pid = target(name)?;
-    Program::connect(pid, ANSWERS).map_err(|e| match e.kind() {
+    Program::connect_as(pid, ANSWERS, access).map_err(|e| match e.kind() {
         std::io::ErrorKind::WouldBlock => format!("the program {pid} did not answer in time: {SILENT}"),
+        std::io::ErrorKind::PermissionDenied => e.to_string(),
         _ => format!(
             "no Tondo program with process ID {pid} answers: a program serves the tools when it starts with TONDO_DIAGNOSTICS=1, and `tondo ps` lists those that do"
         ),
@@ -559,9 +787,13 @@ pub(crate) fn connect_via(name: &str, via: Option<&str>) -> Result<Program, Stri
 /// `docker exec -i box`: what the relay reads and writes is the program's
 /// connection, after a first line with its process ID.
 pub(crate) fn via(command: &str, name: &str) -> Result<Program, String> {
+    via_as(command, name, Access::Control)
+}
+
+fn via_as(command: &str, name: &str, access: Access) -> Result<Program, String> {
     let mut child = reaching(command, name)?.spawn().map_err(|e| format!("cannot run `{command}`: {e}"))?;
     let (input, output) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
-    through(input, output, move || child.wait().ok()?.code(), command, name)
+    through(input, output, move || child.wait().ok()?.code(), command, name, access)
 }
 
 /// `command` with `tondo relay <name>`, to be started.
@@ -584,7 +816,11 @@ fn through(
     ended: impl FnOnce() -> Option<i32> + Send + 'static,
     command: &str,
     name: &str,
+    access: Access,
 ) -> Result<Program, String> {
+    writeln!(input, "{}", authentication(access).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("cannot authenticate through `{command}`: {e}"))?;
+    input.flush().map_err(|e| format!("cannot authenticate through `{command}`: {e}"))?;
     let mut output = BufReader::new(output);
     let mut first = String::new();
     let _ = output.read_line(&mut first);
@@ -669,9 +905,10 @@ pub(crate) fn feed(mut input: std::process::ChildStdin, text: &str) -> std::io::
 /// process has it, which then tells a program that ended from a connection
 /// that did.
 pub fn relay(name: &str) -> Result<(), String> {
+    accept_capability()?;
     // A side that closes fails the copy toward it, which ends the relay.
     crate::serving();
-    let program = connect(name).inspect_err(|_| {
+    let program = connect_via_as(name, None, capabilities().strongest()).inspect_err(|_| {
         let Ok(pid) = name.parse::<u32>() else { return };
         // A process that ends closes its connections a moment before it is gone.
         const EACH: Duration = Duration::from_millis(50);
@@ -716,7 +953,7 @@ fn passed(from: &mut impl std::io::Read, to: &mut impl Write) {
 /// [--json]`: every interval, the counters and the rate of each total
 /// since the last time.
 pub fn counters(name: &str, interval: Duration, count: Option<u64>, json: bool) -> Result<(), String> {
-    let mut program = connect(name)?;
+    let mut program = connect_observe(name)?;
     let info = program.ask("info")?;
     let mut last = program.ask("counters")?;
     let terminal = std::io::stdout().is_terminal() && !json;
@@ -1089,7 +1326,8 @@ pub(crate) fn record(
             end_owned_on_signals();
             // Its own process group, so that Ctrl-C ends the trace first.
             let child = starting(|| {
-                let child = std::process::Command::new(&executable)
+                let mut command = std::process::Command::new(&executable);
+                command
                     .args(&arguments)
                     .env(
                         "TONDO_TRACE",
@@ -1101,8 +1339,8 @@ pub(crate) fn record(
                             "cpu"
                         },
                     )
-                    .process_group(0)
-                    .spawn();
+                    .process_group(0);
+                let child = spawn(&mut command);
                 child.inspect(|child| own(-(child.id() as i32)))
             })
             .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;

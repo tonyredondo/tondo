@@ -33,6 +33,12 @@ pub(crate) fn start() {
     std::hint::black_box(crate::debugger::tondo_rt_debug_to as *const ());
     crate::recorder::thread();
     let config = config();
+    // Take the descriptor before a daemon closes inherited numbers. A program
+    // it starts does not gain this session unless the debugger follows it.
+    if config.diagnostics_fd.is_some() {
+        let _ = capabilities();
+    }
+    unsafe { std::env::remove_var(CAPABILITY_FD_ENV) };
     if config.check_leaks.is_some() {
         hook_for(EXACT, "TONDO_RT_CHECK_LEAKS is set", "");
     }
@@ -53,6 +59,9 @@ pub(crate) fn start() {
     if !on(&config.diagnostics) && !traced && !debugged && !live && asked_dump().is_none() {
         return;
     }
+    // With no supplied descriptor, keep the socket authenticated by an
+    // unshared random capability rather than falling back to its owner.
+    let _ = capabilities();
     if !processor || on(&config.diagnostics) {
         crate::heap::prepare();
         let why = match () {
@@ -207,7 +216,7 @@ pub(crate) fn listen_again() -> bool {
 pub(super) fn serve(listener: Socket<UnixListener>) {
     serve_here();
     let mut listener = Some(listener);
-    let mut clients: Vec<(Tool, Vec<u8>)> = Vec::new();
+    let mut clients: Vec<(Tool, Vec<u8>, Authority)> = Vec::new();
     // Until it waits for a request, no copy of the program is taken.
     let mut working = crate::debugger::Working::enter();
     loop {
@@ -233,7 +242,7 @@ pub(super) fn serve(listener: Socket<UnixListener>) {
             Some(_) => (None, turn),
             None => (None, rests),
         };
-        let descriptors = std::iter::once(listens).chain(clients.iter().map(|(c, _)| c.as_raw_fd()));
+        let descriptors = std::iter::once(listens).chain(clients.iter().map(|(c, _, _)| c.as_raw_fd()));
         let events = |fd| if writes == Some(fd) { libc::POLLIN | libc::POLLOUT } else { libc::POLLIN };
         let mut polled: Vec<libc::pollfd> =
             descriptors.map(|fd| libc::pollfd { fd, events: events(fd), revents: 0 }).collect();
@@ -249,10 +258,10 @@ pub(super) fn serve(listener: Socket<UnixListener>) {
             continue;
         }
         let mut ready = polled[1..].iter().map(|p| p.revents & !libc::POLLOUT != 0);
-        clients.retain_mut(|(client, pending)| {
+        clients.retain_mut(|(client, pending, authenticated)| {
             // One whose number the program closed goes before another tool has it.
             let ready = ready.next().unwrap_or(false);
-            let kept = client.is_there() && (!ready || answer(client, pending));
+            let kept = client.is_there() && (!ready || answer(client, pending, authenticated));
             if !kept {
                 let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
                 if session.as_ref().is_some_and(|s| s.fd == client.as_raw_fd()) {
@@ -275,7 +284,7 @@ pub(super) fn serve(listener: Socket<UnixListener>) {
             while let Ok((client, _)) = listener.accept() {
                 let _ = client.set_nonblocking(false);
                 let _ = client.set_write_timeout(Some(std::time::Duration::from_secs(1)));
-                clients.extend(Tool::new(client).ok().map(|tool| (tool, Vec::new())));
+                clients.extend(Tool::new(client).ok().map(|tool| (tool, Vec::new(), Authority::None)));
             }
         }
     }
@@ -291,7 +300,7 @@ const LONGEST: usize = 1 << 20;
 /// It runs on a thread with no task: what it shows and changes runs the
 /// program's code, as a value's `Display`, which with no task to switch
 /// stays on this thread, as the thread-local check takes it to (`ALLOWED`).
-pub(super) fn answer(client: &mut Tool, pending: &mut Vec<u8>) -> bool {
+pub(super) fn answer(client: &mut Tool, pending: &mut Vec<u8>, authority: &mut Authority) -> bool {
     assert!(crate::tasks::current().is_null(), "the thread that serves the tools runs a task");
     let mut buffer = [0; 1024];
     let count = match client.read(&mut buffer) {
@@ -302,6 +311,21 @@ pub(super) fn answer(client: &mut Tool, pending: &mut Vec<u8>) -> bool {
     while let Some(end) = pending.iter().position(|&b| b == b'\n') {
         let line: Vec<u8> = pending.drain(..=end).collect();
         let line = String::from_utf8_lossy(&line).trim().to_string();
+        if *authority == Authority::None {
+            let Some(accepted) = super::authority(&line) else {
+                let _ = send(client, "{\"error\":\"diagnostics authentication failed\"}");
+                return false;
+            };
+            if send(client, "{\"authenticated\":true}").is_err() {
+                return false;
+            }
+            *authority = accepted;
+            continue;
+        }
+        if *authority == Authority::Observe && !matches!(line.as_str(), "info" | "counters") {
+            let _ = send(client, "{\"error\":\"diagnostics capability does not authorize this command\"}");
+            return false;
+        }
         // The end of the program waits for the answer: what a reload put in is
         // in, also when it is what ends `main`. Once that end has begun nothing
         // is done for a tool, which finds the program gone.

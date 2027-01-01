@@ -27,6 +27,7 @@ libc = "0.2.191"
 log = { version = "0.4.28", optional = true }
 object = { version = "0.40", default-features = false, features = ["read", "std", "compression"] }
 regex-syntax = "0.8"
+ring = "0.17.14"
 rustc-demangle = "0.1"
 serde_json = "1"
 # The version of the runtime, which the lock then has once.
