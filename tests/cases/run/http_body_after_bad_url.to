@@ -10,7 +10,13 @@ fn main(): !http.HttpError {
     app.post("/echo", request => http.Reply.text(request.text()?))
     app.get(
         "/redirect",
-        request => http.Reply.redirect("//{request.host().replace("127", "%3127")}/echo"),
+        request => http.Reply.redirect(
+            "//{request.host().replace("127.0.0.1", "%3127.0.0.1")}/echo",
+        ),
+    )
+    app.websocket(
+        "/socket",
+        (request, socket) => socket.sendText("{request.host().startsWith("localhost:")}")?,
     )
     let server = app.start(port: 0)?
     let web = http.Client()
@@ -32,6 +38,11 @@ fn main(): !http.HttpError {
         err(http.HttpError.InvalidUrl(_)) => console.println("short WebSocket host refused")
         other => console.println("unexpected WebSocket result {other.isOk()}")
     }
+    // IDNA maps a fullwidth l to ASCII in the handshake's Host header.
+    let local = server.address().replace("127.0.0.1", "\u{ff4c}ocalhost")
+    let socket = http.WebSocket.connect("ws://{local}/socket")?
+    console.println("{socket.receive()?}")
+    socket.close()?
     console.println(web.post("{server.url()}/echo", body: body)?.text()?)
     server.stop()
 }
@@ -40,4 +51,5 @@ fn main(): !http.HttpError {
 // expect-stdout: short IPv4 refused
 // expect-stdout: escaped redirect refused
 // expect-stdout: short WebSocket host refused
+// expect-stdout: some(true)
 // expect-stdout: sent once
