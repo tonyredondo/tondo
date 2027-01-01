@@ -24996,3 +24996,33 @@ the turn to the holder. A deadline or cancellation now competes for that
 same wait. The busy timeout still uses machine time (decision 570). A
 recording keeps the lock attempts and clock readings, so a replay can take
 the same path after even an external lock has gone away.
+
+## Passing a write to a child's input
+
+A compressor can have advanced its frame, and a multiWriter can have
+written to one sink, when the next write to a child has to wait. Cutting
+that wait loses bytes that the writer cannot send again. A pool thread
+already finishes the operation. In a recording the task itself does the
+work so the only worker can keep polling the pipe.
+
+The task now defers cancellation and deadlines only while passing that
+write or flush to the child's input (language 11.15). Shutdown releases
+the wait, including a deadline held when shutdown began. Direct writes
+and waits on an `io.pipe` keep their usual cancellation rules. The replay
+test `process_writer_cancel.to` fills a child's pipe and observes the first
+sink before cancelling, then checks the bytes received by the second.
+
+## A library can fail while offering its plugin
+
+The caller of `tondo_plugin_contract` is C. A panic in `@plugin.Export`
+could therefore end the host before it had a plugin to call. The generated
+entry now runs the export under `recover`. The loader gets the message as
+`NotLoaded`. A method call still reports a panic as `Panicked` (standard
+library 14.48).
+
+The contract is a MessagePack array. On failure the entry returns a
+`NotLoaded` record in the same two output parameters. The loader can tell
+the two apart without changing the C signatures. It releases the failure
+through the library's free entry. A foreign library can keep a valid
+contract in static storage. A plugin that runs as a program still sends
+its contract as the first frame.

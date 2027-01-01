@@ -1247,6 +1247,8 @@ pub struct StreamObject {
     /// such a stream. Said as it is made, as a stream under another may be
     /// locked for as long as an operation of its own waits.
     file: bool,
+    /// The nonblocking input of a child, set before the stream is shared.
+    pub(super) child_input: bool,
     /// What one over other streams is over (`things`), in a build that explores orders
     /// or notes them; else empty. Said as it is made too: it does not change, and who
     /// asks may be the one thread that would end the wait of who holds the stream.
@@ -1865,6 +1867,7 @@ pub(crate) unsafe fn stream_in(
         rc,
         mode,
         file: buffered,
+        child_input: false,
         over: Box::default(),
         pipes: Default::default(),
         place,
@@ -1930,6 +1933,28 @@ pub(crate) fn passed(stream: *mut StreamObject) -> bool {
 /// Runs an operation on a stream where its mode says.
 pub(crate) fn run<R: Send + 'static>(stream: *mut StreamObject, op: impl FnMut(&mut StreamState) -> R + Send) -> R {
     run_until(stream, None, op)
+}
+
+/// A compressor or a multiWriter has already taken the bytes. On a pool
+/// thread the write to a child runs to completion. When the task does the
+/// work itself, keep that wait too, until the program ends (11.15).
+pub(crate) fn through(
+    stream: *mut StreamObject,
+    op: impl FnMut(&mut StreamState) -> std::io::Result<()> + Send,
+) -> std::io::Result<()> {
+    use super::tasks::Block;
+    if !unsafe { (*stream).child_input } {
+        return run(stream, op);
+    }
+    let task = current();
+    if task.is_null() {
+        return run(stream, op);
+    }
+    // Only the running task changes its blocks. Keep no borrow across a wait.
+    unsafe { (*task).blocks.enter(Block::ChildInput) };
+    let result = run(stream, op);
+    unsafe { (*task).blocks.leave(Block::ChildInput) };
+    result
 }
 
 /// Like `run`; on a `Mode::Ready` stream the operation fails with
@@ -2071,8 +2096,8 @@ static TURNS: Mutex<Vec<(usize, VecDeque<Turn>)>> = Mutex::new(Vec::new());
 /// Runs an operation of the current task on a stream once those before it are
 /// done with it: the lock of its state, held through what the operation waits
 /// for, would stop the worker, which has to find that ready. As on the host's
-/// threads, a task cancelled meanwhile waits for its turn all the same; unlike there,
-/// the cancel then ends what its operation waits for.
+/// threads, a task cancelled meanwhile waits for its turn all the same. What
+/// the operation waits for can still be cut, except as in `through`.
 #[cold]
 #[inline(never)]
 fn in_turn<R>(stream: *mut StreamObject, op: impl FnOnce() -> R) -> R {
@@ -3012,6 +3037,7 @@ pub unsafe extern "C" fn tondo_rt_io_reader(
                 rc: AtomicUsize::new(1),
                 mode: Mode::Inline,
                 file: false,
+                child_input: false,
                 over: Box::default(),
                 pipes: Default::default(),
                 place: AtomicUsize::new(NOT_LISTED),

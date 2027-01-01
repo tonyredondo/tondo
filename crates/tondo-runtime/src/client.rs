@@ -614,76 +614,50 @@ pub(crate) fn parse_url(text: &str) -> Result<url::Url, String> {
 /// Resolves a redirect under the same host rule as an initial request.
 fn join_url(base: &url::Url, reference: &str) -> Result<url::Url, String> {
     let parsed = base.join(reference).map_err(|error| error.to_string())?;
-    let needs_authority =
-        has_scheme(reference) || (explicit_host(reference).is_none() && parsed.origin() != base.origin());
-    unambiguous_host(reference, &parsed, needs_authority)?;
+    unambiguous_host(reference, &parsed, false)?;
     Ok(parsed)
 }
 
-/// Requires an explicitly written host when `needs_authority` is true, and
-/// refuses host spellings whose security-relevant meaning `url` changed.
-fn unambiguous_host(text: &str, parsed: &url::Url, needs_authority: bool) -> Result<(), String> {
-    let Some(host) = parsed.host() else {
+/// Check the spelling before URL normalization. Relative redirects can
+/// inherit their host. A URL that supplies one must write it after "//".
+fn unambiguous_host(text: &str, parsed: &url::Url, absolute: bool) -> Result<(), String> {
+    // For these schemes the parser serializes a nonempty host in its
+    // canonical form. An exact match leaves no spelling to check.
+    if text == parsed.as_str() && matches!(parsed.scheme(), "http" | "https" | "ws" | "wss") {
         return Ok(());
+    }
+    let text = text.trim_matches(|c: char| c.is_ascii_control() || c == ' ');
+    let (rest, absolute) = match text.split_once(':') {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case(parsed.scheme()) => (rest, true),
+        _ => (text, absolute),
     };
-    let Some(spelling) = explicit_host(text) else {
-        return if needs_authority {
+    // URL parsing removes tabs and line breaks and treats backslashes
+    // as slashes. Neither may change where the authority starts or ends.
+    if text.contains(['\t', '\r', '\n']) || rest.starts_with('\\') || rest.starts_with("/\\") {
+        return Err("write the URL authority after `//` without backslashes or control characters".into());
+    }
+    let Some(rest) = rest.strip_prefix("//") else {
+        return if absolute {
             Err("an absolute URL with a host writes its authority after `//`".into())
         } else {
             Ok(())
         };
     };
-    if spelling.is_empty() {
-        return Err("an absolute URL with a host writes a non-empty authority after `//`".into());
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('\\') {
+        return Err("write a non-empty URL authority without backslashes".into());
     }
-    if !spelling.starts_with('[') && spelling.contains('%') {
-        return Err(format!("`{spelling}` is an ambiguous host; write it without percent escapes"));
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    if host_port.contains('%') {
+        return Err("ambiguous host, write the host without percent escapes".into());
     }
-    if let url::Host::Ipv4(address) = host
-        && spelling != address.to_string()
-    {
-        return Err(format!("`{spelling}` is an ambiguous host; write the address as `{address}`"));
+    if let Some(url::Host::Ipv4(address)) = parsed.host() {
+        let spelling = host_port.split(':').next().unwrap_or_default();
+        if Some(spelling) != parsed.host_str() {
+            return Err(format!("ambiguous host, write the address as `{address}`"));
+        }
     }
     Ok(())
-}
-
-/// The host as an RFC-style URL writes it, including IPv6 brackets. This is
-/// only compared with `url`'s parsed host; connection routing still uses the
-/// library's parser.
-fn explicit_host(text: &str) -> Option<&str> {
-    let text = text.trim_matches(|character: char| character.is_ascii_control() || character == ' ');
-    let after_slashes = match text.strip_prefix("//") {
-        Some(rest) => rest,
-        None => {
-            let colon = scheme_end(text)?;
-            text.get(colon + 1..)?.strip_prefix("//")?
-        }
-    };
-    let end = after_slashes
-        .find(|character| matches!(character, '/' | '?' | '#'))
-        .unwrap_or(after_slashes.len());
-    let host_port = after_slashes[..end].rsplit('@').next()?;
-    if host_port.starts_with('[') {
-        let close = host_port.find(']')?;
-        host_port.get(..=close)
-    } else {
-        Some(host_port.rsplit_once(':').map_or(host_port, |(host, _)| host))
-    }
-}
-
-fn has_scheme(text: &str) -> bool {
-    let text = text.trim_matches(|character: char| character.is_ascii_control() || character == ' ');
-    scheme_end(text).is_some()
-}
-
-fn scheme_end(text: &str) -> Option<usize> {
-    let colon = text.find(':')?;
-    let scheme = text.get(..colon)?;
-    (scheme.as_bytes().first().is_some_and(|byte| byte.is_ascii_alphabetic())
-        && scheme
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '-' | '.')))
-    .then_some(colon)
 }
 
 /// The statuses that redirect, and whether the next request keeps the
@@ -1298,6 +1272,9 @@ mod tests {
             "http://169.254.43518/",
             "http://%31%36%39.%32%35%34.%31%36%39.%32%35%34/",
             "http://%6cocalhost/",
+            "ws://127.1:8080/chat",
+            "wss://%65xample.com/chat",
+            "http://127.0.0.1./",
         ] {
             let error = parse_url(text).expect_err("an ambiguous host");
             assert!(error.contains("ambiguous host"), "{text}: {error}");
@@ -1308,18 +1285,17 @@ mod tests {
         }
 
         let base = parse_url("https://example.com/start").expect("an ordinary URL");
-        for location in [
-            "//2852039166/next",
-            "http://0xa9fea9fe/next",
-            "//%6cocalhost/next",
-        ] {
+        for location in ["//2852039166/next", "http://0xa9fea9fe/next", "//%6cocalhost/next"] {
             let error = join_url(&base, location).expect_err("an ambiguous redirect host");
             assert!(error.contains("ambiguous host"), "{location}: {error}");
         }
-        let location = "\\\\2852039166/next";
-        let error =
-            join_url(&base, location).expect_err("a redirect host without an explicit authority");
-        assert!(error.contains("authority"), "{location}: {error}");
+        assert_eq!(join_url(&base, "///example.com"), Err(url::ParseError::EmptyHost.to_string()));
+        for location in
+            [r"\\example.com/next", r"/\example.com", r"//example.com\path", "//exam\tple.com", "https:next"]
+        {
+            let error = join_url(&base, location).expect_err("a redirect without an explicit authority");
+            assert!(error.contains("authority"), "{location}: {error}");
+        }
     }
 
     /// Canonical addresses, ordinary and international names, credentials,
@@ -1333,11 +1309,17 @@ mod tests {
             "https://b\u{fc}cher.example/",
             "https://ada%20lovelace:secret@example.com/a%20b?q=%31",
             "http://[::1]:8080/",
+            "ws://[::1]:8080/socket",
+            "wss://bücher.example/socket",
+            "http://127.0.0.1:8080/a%20b",
         ] {
             parse_url(text).unwrap_or_else(|error| panic!("{text}: {error}"));
         }
 
         let base = parse_url("https://example.com/a/b").expect("an ordinary URL");
+        for reference in ["?page=2", "#top", "/a:b", "/%31", "../a%20b", "//[::1]:8080/a"] {
+            assert_eq!(join_url(&base, reference), Ok(base.join(reference).unwrap()));
+        }
         assert_eq!(
             join_url(&base, "../next?q=one").expect("a relative redirect").as_str(),
             "https://example.com/next?q=one"

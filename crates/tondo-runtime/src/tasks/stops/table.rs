@@ -709,13 +709,42 @@ fn a_task_stops_where_the_rule_says() {
     assert_eq!(run_main(compares), 0);
 }
 
+/// A compressor or a multiWriter has taken the bytes already. Neither a
+/// cancellation nor a deadline can interrupt its handoff to a child until
+/// shutdown. A panic in a sibling still reaches the waiting task.
+#[test]
+fn a_write_to_a_child_holds_the_deadline_until_the_program_ends() {
+    use super::{Block, Place, Reason, stop_for};
+    let mut blocks = Blocks(vec![Block::Recover, Block::Within, Block::ChildInput]);
+    let stops = |b: &Blocks, reason, over| stop_for(&b.0, [reason], Place::Wait, over).is_some();
+    assert!(blocks.held_until_end());
+    assert_eq!(blocks.holds(false), Some(2));
+    assert_eq!(blocks.holds(true), None);
+    assert!(stops(&blocks, Reason::Panic(0), false));
+    for why in [Reason::Cancel, Reason::Deadline(1)] {
+        assert!(!stops(&blocks, why, false));
+        assert!(stops(&blocks, why, true));
+    }
+    blocks.leave(Block::ChildInput);
+    assert!(stops(&blocks, Reason::Cancel, false));
+    assert!(stops(&blocks, Reason::Deadline(1), false));
+}
+
 /// Once the program ends nothing holds a task that waits without a bound, whatever it
 /// is inside of: its cancel stops it, or the deadline that has the next timer will, the
 /// time that its cleanup gave itself.
 #[test]
 fn nothing_holds_a_task_once_the_program_ends() {
     use super::{Block, Place, Reason, stop_for};
-    let kinds = [Block::Within, Block::Recover, Block::Defer(false), Block::Defer(true), Block::Unwinding, Block::C];
+    let kinds = [
+        Block::Within,
+        Block::Recover,
+        Block::Defer(false),
+        Block::Defer(true),
+        Block::Unwinding,
+        Block::C,
+        Block::ChildInput,
+    ];
     for length in 0..=6u32 {
         for code in 0..kinds.len().pow(length) {
             let blocks: Vec<Block> = (0..length).map(|at| kinds[code / kinds.len().pow(at) % kinds.len()]).collect();

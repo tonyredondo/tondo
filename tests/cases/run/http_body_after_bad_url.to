@@ -8,6 +8,10 @@ import std.io
 fn main(): !http.HttpError {
     var app = http.App()
     app.post("/echo", request => http.Reply.text(request.text()?))
+    app.get(
+        "/redirect",
+        request => http.Reply.redirect("//{request.host().replace("127", "%3127")}/echo"),
+    )
     let server = app.start(port: 0)?
     let web = http.Client()
     let body = http.Body.stream(io.reader("sent once"))
@@ -15,9 +19,25 @@ fn main(): !http.HttpError {
         err(http.HttpError.InvalidUrl(_)) => console.println("the URL does not parse")
         other => console.println("not an invalid URL: {other.isOk()}")
     }
+    let short = server.address().replace("127.0.0.1", "127.1")
+    match web.post("http://{short}/echo", body: body) {
+        err(http.HttpError.InvalidUrl(_)) => console.println("short IPv4 refused")
+        other => console.println("unexpected POST result {other.isOk()}")
+    }
+    match web.get("{server.url()}/redirect") {
+        err(http.HttpError.InvalidUrl(_)) => console.println("escaped redirect refused")
+        other => console.println("unexpected redirect result {other.isOk()}")
+    }
+    match http.WebSocket.connect("ws://{short}/socket") {
+        err(http.HttpError.InvalidUrl(_)) => console.println("short WebSocket host refused")
+        other => console.println("unexpected WebSocket result {other.isOk()}")
+    }
     console.println(web.post("{server.url()}/echo", body: body)?.text()?)
     server.stop()
 }
 
 // expect-stdout: the URL does not parse
+// expect-stdout: short IPv4 refused
+// expect-stdout: escaped redirect refused
+// expect-stdout: short WebSocket host refused
 // expect-stdout: sent once

@@ -1170,11 +1170,15 @@ pub unsafe extern "C" fn tondo_rt_http_ws_connect(
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
     let failed = |kind: &'static str, message: String| native::new(Socket::failed(kind, message));
-    let url = text(url);
-    if let Err(error) = super::client::parse_url(&url) {
-        return failed("url", format!("{url}: {error}"));
-    }
-    let mut request = match url.into_client_request() {
+    let url = unsafe { crate::str_text(&url) };
+    let parsed = match super::client::parse_url(url) {
+        Ok(parsed) => parsed,
+        Err(error) => return failed("url", error),
+    };
+    // Keep an ASCII request target as written. The handshake needs
+    // the ASCII spelling of an international host.
+    let target = if url.is_ascii() { url } else { parsed.as_str() };
+    let mut request = match target.into_client_request() {
         Ok(request) => request,
         Err(error) => return failed("url", error.to_string()),
     };

@@ -1953,7 +1953,9 @@ fn writing_end(writer: std::io::PipeWriter) -> std::io::Result<*mut StreamObject
             outgoing.writable();
         }
     }));
-    Ok(stream(Box::new(PipeOut { outgoing, waiting: false }), Mode::Ready, false))
+    let input = stream(Box::new(PipeOut { outgoing, waiting: false }), Mode::Ready, false);
+    unsafe { (*input).child_input = true };
+    Ok(input)
 }
 
 /// The end of a child's output pipe that the program reads.
