@@ -43,6 +43,12 @@ fn main(): !http.HttpError {
 }
 ```
 
+- HTTP requests, redirects and WebSockets need an unambiguous host.
+  Write IPv4 as four decimal numbers without leading zeros. Use
+  `127.0.0.1` instead of `127.1`. Write a name without percent escapes.
+  International names, bracketed IPv6 addresses and relative redirects
+  work. An ambiguous destination gives `HttpError.InvalidUrl` before the
+  client connects to it.
 - A response's body is read once: keep what `text()` gives to read it
   again, as `text.lines()`.
 - A body read whole, by `bytes()`, `text()` or `json()`, may be of up to

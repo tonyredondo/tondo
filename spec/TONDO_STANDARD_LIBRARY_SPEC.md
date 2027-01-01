@@ -5121,6 +5121,12 @@ pub fn WebSocket.close(self): Unit ! HttpError
   `socket`, cada petición va por ese socket Unix (14.4.6) en vez de por la red,
   y la URL solo da el path y la cabecera `Host`:
   `http.Client(baseUrl: "http://agent", socket: "/var/run/datadog/apm.socket")`.
+- Una URL absoluta de una petición o de `WebSocket.connect` escribe la
+  autoridad tras `//`. También en una redirección, una autoridad ambigua,
+  un host con escapes de porcentaje o una IPv4 que no esté escrita como
+  cuatro números decimales sin ceros iniciales dan `HttpError.InvalidUrl`
+  antes de conectar a ese destino. Se admiten nombres internacionales,
+  IPv6 entre corchetes y redirecciones relativas sin autoridad.
 - `Client.use` añade un hook que rodea cada petición del cliente, como el
   middleware de un servidor rodea sus rutas: recibe la petición, con su
   método, su URL final, con la base y la query, sus cabeceras, las del cliente

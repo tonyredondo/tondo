@@ -9670,11 +9670,23 @@ fn a_recorded_run_that_a_signal_ends_replays_to_that_end() {
         let used = imports.iter().filter(|(of, _)| source.contains(of)).map(|(_, module)| format!("import {module}\n"));
         let source =
             source.replace("import std.console\n", &format!("import std.console\n{}", used.collect::<String>()));
-        let (tondo, mut errors, program) = recording_ready(&dir, name, &source, "off");
+        let path = format!("{name}.to");
+        std::fs::write(dir.join(&path), source).unwrap();
+        let notes = dir.join(format!("{name}.notes"));
+        std::fs::create_dir(&notes).unwrap();
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        command.env("TONDO_RT_STALLS_NOTE", &notes);
+        let (mut tondo, mut errors, program) = start_recording(command, &dir, name, &path, "off", Stdio::piped());
+        // wait_with_output closes the child's input. Keep it open so that
+        // EOF cannot finish the read before the signal ends the program.
+        let _input = tondo.stdin.take().unwrap();
         let (signal, status) = if *signals == 2 { (libc::SIGINT, 130) } else { (libc::SIGTERM, 143) };
-        match signals {
-            2 => interrupts_twice(program),
-            _ => assert_eq!(unsafe { libc::kill(program, signal) }, 0),
+        assert_eq!(unsafe { libc::kill(program, signal) }, 0);
+        if *signals == 2 {
+            common::until("the first signal kept", || notes.join("kept").exists().then_some(()));
+            // Time is what is under test: two that come together are one.
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(unsafe { libc::kill(program, signal) }, 0);
         }
         let ran = common::ended(tondo.take(), &format!("tondo run --record of {name}"));
         let mut told = String::new();
