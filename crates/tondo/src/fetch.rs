@@ -145,6 +145,10 @@ impl Reference {
 }
 
 impl Commit {
+    pub fn matches(&self, other: &Commit) -> bool {
+        self.0.eq_ignore_ascii_case(&other.0)
+    }
+
     pub fn new(text: &str) -> Result<Commit, String> {
         match matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit()) {
             true => Ok(Commit(text.to_string())),
@@ -238,7 +242,10 @@ impl Clone {
     }
 
     pub fn has(&self, commit: &Commit) -> bool {
-        run(self.git(&["cat-file", "-e"]).arg(format!("{commit}^{{commit}}"))).is_ok()
+        // Git can resolve an abbreviation or peel a tag. A pin must
+        // name the entire commit that will be extracted.
+        run(self.git(&["rev-parse", "--verify", "--quiet"]).arg(format!("{commit}^{{commit}}")))
+            .is_ok_and(|id| id.trim_ascii().eq_ignore_ascii_case(commit.0.as_bytes()))
     }
 
     /// The commit `reference` is at.

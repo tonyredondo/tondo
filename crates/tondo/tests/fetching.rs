@@ -82,14 +82,20 @@ impl Place {
     /// its own: whether it passes, what it says, and what each program was
     /// given, the program first.
     fn check(&self, run: &Path) -> (bool, String, Vec<Vec<String>>) {
+        self.command("check", run)
+    }
+
+    fn command(&self, command: &str, run: &Path) -> (bool, String, Vec<Vec<String>>) {
         let (dir, started) = match run.is_dir() {
             true => (run, run.join("started")),
             false => (run.parent().unwrap(), run.with_extension("started")),
         };
         std::fs::write(&started, "").unwrap();
         let output = common::command(env!("CARGO_BIN_EXE_tondo"))
-            .arg("check")
+            .arg(command)
             .arg(run)
+            .env("NO_PROXY", "*")
+            .env("no_proxy", "*")
             .current_dir(dir)
             .env("PATH", format!("{}:{}", self.root.join("programs").display(), std::env::var("PATH").unwrap()))
             .env("STARTED", &started)
@@ -254,11 +260,7 @@ fn every_value_reaches_its_program_as_data() {
         for run in &fetched {
             programs.insert(run[0].clone());
             if run[0] == "git" {
-                assert_eq!(
-                    &run[1..3],
-                    ["-c", "http.followRedirects=false"],
-                    "git may follow a redirect: {run:?}"
-                );
+                assert_eq!(&run[1..3], ["-c", "http.followRedirects=false"], "git may follow a redirect: {run:?}");
             }
             if run[0] == "curl" {
                 let redirects = run.iter().position(|argument| argument == "--proto-redir").unwrap();
@@ -287,18 +289,8 @@ fn plaintext_dependencies_need_a_preexisting_pin() {
     let archive = "http://127.0.0.1:1/dep.tar.gz";
     let repository = "git://127.0.0.1:1/dep";
     for (name, dependency, pin, expected) in [
-        (
-            "archive",
-            format!("{{ url = {} }}", quote(archive)),
-            "",
-            "needs a SHA-256 before it is fetched",
-        ),
-        (
-            "git",
-            format!("{{ git = {} }}", quote(repository)),
-            "",
-            "needs a full commit before it is fetched",
-        ),
+        ("archive", format!("{{ url = {} }}", quote(archive)), "", "needs a SHA-256 before it is fetched"),
+        ("git", format!("{{ git = {} }}", quote(repository)), "", "needs a full commit before it is fetched"),
     ] {
         let project = place.project(name, &dependency, pin);
         let (passed, said, started) = place.check(&project);
@@ -327,7 +319,10 @@ fn plaintext_dependencies_need_a_preexisting_pin() {
         (
             "locked-git",
             format!("{{ git = {} }}", quote(repository)),
-            format!("version = 1\n\n[[package]]\nsource = {}\ncommit = {commit:?}\n", quote(&format!("git+{repository}"))),
+            format!(
+                "version = 1\n\n[[package]]\nsource = {}\ncommit = {commit:?}\n",
+                quote(&format!("git+{repository}"))
+            ),
             format!("git-{commit}"),
         ),
     ] {
@@ -337,6 +332,123 @@ fn plaintext_dependencies_need_a_preexisting_pin() {
         write(cached.join("src/dep.to"), "pub fn one(): Int {\n    1\n}\n");
         let (passed, said, started) = place.check(&project);
         assert!(passed && started.is_empty(), "{dependency}: started {started:?}, and said {said}");
+        if !lock.is_empty() {
+            let (passed, said, started) = place.command("update", &project);
+            assert!(
+                !passed && started.is_empty() && said.contains("before it is fetched"),
+                "{dependency}: started {started:?}, and said {said}"
+            );
+        }
+    }
+}
+
+/// A lock cannot replace an explicit identity with a different one,
+/// even if the package for its pin is already in the cache.
+#[test]
+fn a_lock_and_a_declared_pin_must_agree() {
+    let place = Place::new("mismatched");
+    let source = "http://127.0.0.1:1/dep";
+    for (name, key, declared, locked, cache, size) in
+        [("archive", "url", "sha256", "sha256", "sha256", 64), ("repository", "git", "rev", "commit", "git", 40)]
+    {
+        let id = "1".repeat(size);
+        let pin = "2".repeat(size);
+        let dep = format!("{{ {key} = {source:?}, {declared} = {id:?} }}");
+        let from = if key == "git" { format!("git+{source}?rev={id}") } else { source.to_owned() };
+        let lock = format!("version = 1\n\n[[package]]\nsource = {from:?}\n{locked} = {pin:?}\n");
+        let project = place.project(name, &dep, &lock);
+        for value in [&pin, &id] {
+            let cached = project.join("cache/tondo/deps").join(format!("{cache}-{value}"));
+            write(cached.join("tondo.toml"), "[package]\nname = \"dep\"\n");
+            write(cached.join("src/dep.to"), "pub fn one(): Int {\n    1\n}\n");
+        }
+        let (passed, said, started) = place.check(&project);
+        assert!(!passed && started.is_empty(), "{name}: {started:?} {said}");
+        assert!(said.contains(&pin) && said.contains(&id), "{name}: {said}");
+        let (passed, said, started) = place.command("update", &project);
+        assert!(passed && started.is_empty(), "{name}: {started:?} {said}");
+        let updated = std::fs::read_to_string(project.join("tondo.lock")).unwrap();
+        assert!(updated.contains(&format!("{locked} = {id:?}")) && !updated.contains(&pin), "{updated}");
+    }
+}
+
+/// Serve one response on loopback. Count any further request, including
+/// one that follows a redirect. A connection with no request ends the test.
+fn serve(reply: impl FnOnce(&str) -> Vec<u8>) -> (String, std::thread::JoinHandle<usize>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let response = reply(&address);
+    let server = std::thread::spawn(move || {
+        let mut count = 0;
+        for connection in listener.incoming() {
+            let mut socket = connection.unwrap();
+            socket.set_read_timeout(Some(common::CAP)).unwrap();
+            let mut lines = BufReader::new(&socket).lines();
+            if lines.next().is_none() {
+                break;
+            }
+            for line in lines {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            count += 1;
+            let answer: &[u8] = if count == 1 {
+                &response
+            } else {
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            };
+            let _ = socket.write_all(answer);
+        }
+        count
+    });
+    (address, server)
+}
+
+/// A real redirect must stop at the first response even with a pin.
+#[test]
+fn a_redirect_cannot_introduce_a_plaintext_download() {
+    let place = Place::new("redirect");
+    for (name, protocol, git) in [("archive", "http", false), ("ftp", "ftp", false), ("git", "http", true)] {
+        let (address, server) = serve(|host| {
+            format!("HTTP/1.1 302 Found\r\nLocation: {protocol}://{host}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
+        });
+        let dep = if git {
+            format!("{{ git = \"http://{address}/dep\", rev = {:?} }}", place.commit)
+        } else {
+            format!("{{ url = \"http://{address}/dep.tar.gz\", sha256 = {:?} }}", "0".repeat(64))
+        };
+        let (passed, said, _) = place.check(&place.project(name, &dep, ""));
+        drop(std::net::TcpStream::connect(&address).unwrap());
+        assert_eq!(server.join().unwrap(), 1, "{name}: {said}");
+        let program = if git { "git" } else { "curl" };
+        assert!(!passed && said.contains(&format!("`{program}` failed")), "{name}: {said}");
+    }
+}
+
+/// Check the bytes of a cold download before starting the extractor.
+#[test]
+fn an_http_archive_must_match_its_pin_before_extraction() {
+    let place = Place::new("download");
+    let bytes = std::fs::read(place.root.join("dep.tar.gz")).unwrap();
+    let hash = tondo::hash::sha256_hex(&bytes);
+    for (name, pin) in [("matches", hash), ("differs", "0".repeat(64))] {
+        let (address, server) = serve(|_| {
+            let mut answer =
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).into_bytes();
+            answer.extend_from_slice(&bytes);
+            answer
+        });
+        let dep = format!("{{ url = \"http://{address}/dep.tar.gz\", sha256 = {pin:?} }}");
+        let (passed, said, tools) = place.check(&place.project(name, &dep, ""));
+        drop(std::net::TcpStream::connect(&address).unwrap());
+        assert_eq!(server.join().unwrap(), 1, "{said}");
+        assert_eq!(passed, name == "matches", "{said}");
+        assert_eq!(tools.iter().any(|args| args[0] == "tar"), passed, "{tools:?}");
+        if !passed {
+            assert!(said.contains("SHA-256") && said.contains("was expected"), "{said}");
+        }
     }
 }
 

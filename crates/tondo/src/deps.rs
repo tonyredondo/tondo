@@ -790,7 +790,15 @@ impl Resolver<'_> {
             }
             Source::Git { url, reference } => {
                 let pinned = pinned.map(|pin| Commit::new(&pin)).transpose()?;
-                let expected = pinned.or_else(|| reference.commit());
+                let declared = reference.commit();
+                if let (Some(pin), Some(rev)) = (&pinned, &declared)
+                    && !pin.matches(rev)
+                {
+                    return Err(format!(
+                        "dependency `{alias}`: the lock pins commit {pin}, but the manifest declares {rev}. Run `tondo update {alias}` to use the declared commit"
+                    ));
+                }
+                let expected = pinned.or(declared);
                 if url.is_plaintext() && expected.is_none() {
                     return Err(format!(
                         "dependency `{alias}` ({url}): a plaintext `http://` or `git://` repository needs a full commit before it is fetched; write `rev = \"<40 or 64 hexadecimal digits>\"`, or use `https://` or SSH"
@@ -805,21 +813,21 @@ impl Resolver<'_> {
             }
             Source::Archive { url, sha256 } => {
                 let pinned = pinned.map(|pin| Sha256::new(&pin)).transpose()?;
+                if let (Some(pin), Some(declared)) = (&pinned, sha256)
+                    && pin != declared
+                {
+                    return Err(format!(
+                        "dependency `{alias}`: the lock pins SHA-256 {pin}, but the manifest declares {declared}. Run `tondo update {alias}` to use the declared hash"
+                    ));
+                }
                 let expected = pinned.as_ref().or(sha256.as_ref());
                 if url.is_plaintext() && expected.is_none() {
                     return Err(format!(
                         "dependency `{alias}` ({url}): a plaintext `http://` archive needs a SHA-256 before it is fetched; write `sha256 = \"<64 hexadecimal digits>\"`, or use `https://`"
                     ));
                 }
-                let (hash, dir) = archive(alias, url, expected)
-                    .map_err(|e| format!("dependency `{alias}` ({url}): {e}"))?;
-                if let Some(declared) = sha256
-                    && *declared != hash
-                {
-                    return Err(format!(
-                        "dependency `{alias}`: the archive has SHA-256 {hash}, but tondo.toml declares {declared}"
-                    ));
-                }
+                let (hash, dir) =
+                    archive(alias, url, expected).map_err(|e| format!("dependency `{alias}` ({url}): {e}"))?;
                 self.used.insert(key, hash.to_string());
                 dir
             }

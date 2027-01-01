@@ -113,8 +113,9 @@ fn main() {
   its implementation, `@plugin.Export fn greeter(): impl Greeter { Polite {} }`.
 - Loading compares the contract's fingerprint, its methods and every type
   they reach: a plugin built against another contract is
-  `plugin.Error.Contract`. A panic in the plugin comes back as `Panicked`, a
-  program that ends as `Closed`.
+  `plugin.Error.Contract`. If the function marked `@plugin.Export` panics,
+  `load` gives `plugin.Error.NotLoaded` with its message. A panic in a
+  method gives `Panicked`. A program that ends gives `Closed`.
 - A `GreeterPlugin` is shared by tasks; the program it started ends when its
   last copy goes.
 

@@ -201,14 +201,21 @@ Cada dependencia es una tabla en línea con exactamente una fuente:
 |---|---|---|
 | Directorio local | `{ path = "libs/units" }` | Nada: se lee el directorio tal como está. |
 | Repositorio git | `{ git = "<url>", tag = "v1.2.0" }`, o `branch = "main"`, o `rev = "<commit>"`; sin ninguno, la rama por defecto | El commit. |
-| Archivo HTTP | `{ url = "<url>" }`, con `sha256 = "<hex>"` opcional | El SHA-256 del archivo. |
+| Archivo HTTP | `{ url = "<url>" }`, con `sha256 = "<hex>"` según el protocolo y el lockfile | El SHA-256 del archivo. |
 
 - `path` es relativo al directorio del `tondo.toml` que lo declara.
 - `git` acepta una dirección `https://`, `http://`, `ssh://`, `git://` o
   `file://`, la forma `usuario@host:ruta` de SSH, o la ruta de un repositorio
   de esta máquina. No acepta una que `git` alcanza con otro programa, como
-  `ext::…` o `s3://…`. `url` acepta `https://`, `http://` y `file://`, y una
-  redirección solo puede llevar a `https://` o `http://`.
+  `ext::…` o `s3://…`. `url` acepta `https://`, `http://` y `file://`.
+  Un archivo solo se puede redirigir a `https://`. Git no sigue
+  redirecciones HTTP.
+- Antes de descargar por `http://` se exige el `sha256` del archivo o,
+  para Git, el commit completo en `rev` (40 o 64 dígitos hexadecimales).
+  Para `git://` se exige también el commit completo. Sirve la identidad
+  que ya fija `tondo.lock` para esa fuente mientras no se esté actualizando
+  esa dependencia. Si se declaran ambas, deben coincidir. Sin una identidad
+  previa no se ejecuta el programa de descarga.
 - Una dirección, un tag, una rama o una revisión no están vacíos, no empiezan
   por `-` ni contienen caracteres de control: otra cosa es un error en su
   línea, antes de ejecutar ningún programa.

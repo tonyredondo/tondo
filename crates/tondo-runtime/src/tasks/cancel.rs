@@ -563,9 +563,8 @@ pub(super) unsafe fn cancel_always(task: *mut Task) {
     }
 }
 
-/// The program ends, and C holds `task` no more: a wait of it in a function that C
-/// called ends now if a cancel or a passed deadline waited for C. Of a deadline to
-/// come, which its cleanup gave itself, nobody had set the timer.
+/// The program ends. A cancel or a deadline held by a call from C or a write
+/// to a child can now end the wait. A cleanup's own deadline needs its timer.
 pub(super) unsafe fn free_from_c(task: *mut Task) {
     unsafe {
         let t = &mut *task;
@@ -576,7 +575,7 @@ pub(super) unsafe fn free_from_c(task: *mut Task) {
         lock_unseen(&t.waiting_lock);
         let (mut woken, mut timer) = (None, None);
         if !t.waiting.is_null()
-            && t.blocks.held_by_c()
+            && t.blocks.held_until_end()
             && let Some(level) = t.nearest_to_stop()
         {
             let left = t.withins[level].at.saturating_duration_since(deadline_now(t.clock));

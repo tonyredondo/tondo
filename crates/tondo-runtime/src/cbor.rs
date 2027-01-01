@@ -183,8 +183,34 @@ impl Decoder<'_> {
 
     /// Reads the next scalar, or opens a container; `None` after a break.
     fn item(&mut self) -> Result<Option<Item>, Failure> {
-        let at = self.at;
-        let head = self.take(1)?[0];
+        let mut head = self.take(1)?[0];
+        if head >> 5 != 6 {
+            return self.untagged(head);
+        }
+
+        // Unknown tags leave the item unchanged. Of the others, at most
+        // two can succeed, from bytes to an integer and then to a date.
+        // Keep the third for its error, including the original byte offset.
+        let mut tags = [None; 3];
+        while head >> 5 == 6 {
+            let at = self.at - 1;
+            let Some(tag) = self.argument(head & 0x1f, at)? else {
+                return self.fail(format!("an integer or tag has an indefinite length (byte {at})"));
+            };
+            if tag <= 3 {
+                tags = [Some((tag, at)), tags[0], tags[1]];
+            }
+            head = self.take(1)?[0];
+        }
+        let mut item = self.untagged(head)?;
+        for (tag, at) in tags.into_iter().flatten() {
+            item = self.semantic_tag(tag, at, item)?;
+        }
+        Ok(item)
+    }
+
+    fn untagged(&mut self, head: u8) -> Result<Option<Item>, Failure> {
+        let at = self.at - 1;
         let (major, info) = (head >> 5, head & 0x1f);
         if head == 0xff {
             return match self.frames.last() {
@@ -238,7 +264,7 @@ impl Decoder<'_> {
                 // A container has no scalar to place.
                 return Ok(None);
             }
-            6 => return self.tagged(definite(self, argument)?, at),
+            6 => unreachable!("item has read all tags"),
             _ => match info {
                 20 => Item::Bool(false),
                 21 => Item::Bool(true),
@@ -251,10 +277,9 @@ impl Decoder<'_> {
         }))
     }
 
-    /// A tagged item: dates and times, integers in bytes, or the item.
-    fn tagged(&mut self, tag: u64, at: usize) -> Result<Option<Item>, Failure> {
+    fn semantic_tag(&mut self, tag: u64, at: usize, item: Option<Item>) -> Result<Option<Item>, Failure> {
         match tag {
-            0 => match self.item()? {
+            0 => match item {
                 Some(Item::Text(text)) if crate::civil::parse(&text).is_some() => {
                     self.scalar_datetime(text);
                     Ok(None)
@@ -262,7 +287,7 @@ impl Decoder<'_> {
                 _ => self.fail(format!("a date and time (tag 0) is not RFC 3339 text (byte {at})")),
             },
             1 => {
-                let seconds = match self.item()? {
+                let seconds = match item {
                     Some(Item::Int(value)) => (value, 0),
                     Some(Item::Float(value)) if value.is_finite() => {
                         (value.floor() as i64, ((value - value.floor()) * 1e9).round() as u32)
@@ -272,7 +297,7 @@ impl Decoder<'_> {
                 self.scalar_datetime(crate::civil::format(seconds.0, seconds.1));
                 Ok(None)
             }
-            2 | 3 => match self.item()? {
+            2 | 3 => match item {
                 Some(Item::Bytes(bytes)) => {
                     let significant: Vec<u8> = bytes.iter().copied().skip_while(|&b| b == 0).collect();
                     if significant.len() > 16 {
@@ -288,7 +313,7 @@ impl Decoder<'_> {
                 }
                 _ => self.fail(format!("an integer (tag {tag}) is not a byte string (byte {at})")),
             },
-            _ => self.item(),
+            _ => unreachable!("item keeps only tags 0 to 3"),
         }
     }
 

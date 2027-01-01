@@ -4560,7 +4560,15 @@ fn link_arguments(linker: &str, library: &str) -> Result<Vec<String>, String> {
             return Err(format!("the library {library} does not exist"));
         }
         let dir = path.parent().unwrap_or(Path::new("."));
-        return Ok(vec![library.to_string(), format!("-Wl,-rpath,{}", dir.display())]);
+        // `-Wl` splits on commas; keep the project's directory an opaque
+        // argument instead of letting its name become more linker options.
+        return Ok(vec![
+            library.to_string(),
+            "-Xlinker".into(),
+            "-rpath".into(),
+            "-Xlinker".into(),
+            dir.display().to_string(),
+        ]);
     }
     if library.contains('/') || library.ends_with(".a") {
         if !path.is_file() {
@@ -4755,6 +4763,22 @@ mod tests {
     use std::collections::BTreeSet;
     use std::io::Read;
     use std::time::{Duration, SystemTime};
+
+    /// A shared library's directory stays one argument to the linker, even
+    /// when its name resembles more options in a compiler driver's `-Wl` list.
+    #[test]
+    fn a_shared_library_path_is_one_linker_argument() {
+        let dir = super::temporary("tondo-link,-plugin,other");
+        std::fs::create_dir(&dir).unwrap();
+        let library = dir.join("libnative.so");
+        std::fs::write(&library, []).unwrap();
+        let library = library.display().to_string();
+        assert_eq!(
+            super::link_arguments("cc", &library).unwrap(),
+            [library, "-Xlinker".into(), "-rpath".into(), "-Xlinker".into(), dir.display().to_string(),]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// The names an archive's member defines for others, and whether its code
     /// has thread-local variables of the initial-exec model.
