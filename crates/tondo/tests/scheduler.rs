@@ -2162,7 +2162,33 @@ fn a_file_in_a_dead_cycle_is_whole_once_the_program_ends() {
             let mut child = common::Started::new(command.spawn().unwrap());
             common::until("the file beside a full FIFO", || (std::fs::read(&path).ok()? == b"whole").then_some(()));
             assert_eq!(child.try_wait().unwrap(), None, "{way}, {name}={value}: ended with the FIFO full");
-            assert_eq!(written(read, full).trim_start_matches('.'), "whole", "{way}, {name}={value}");
+            // A blocking read on macOS has waited for EOF even after the
+            // child exited and all its bytes arrived. Keep the FIFO nonblocking
+            // and check again when it is only temporarily empty.
+            use std::io::Read;
+            drop(full);
+            let mut read = read;
+            let mut bytes = Vec::new();
+            let progress = std::cell::Cell::new((0, 0, None));
+            let pid = child.id();
+            common::until_showing(
+                &format!("{way}, {name}={value}: EOF on the FIFO of pid {pid}"),
+                || match read.read_to_end(&mut bytes) {
+                    Ok(_) => Some(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        let data = bytes.iter().skip_while(|&&b| b == b'.').count();
+                        progress.set((bytes.len(), data, child.try_wait().unwrap()));
+                        None
+                    }
+                    Err(e) => panic!("{way}, {name}={value}: cannot read FIFO: {e}"),
+                },
+                || {
+                    let (total, data, status) = progress.get();
+                    let state = status.map_or_else(|| "running".to_string(), |s| s.to_string());
+                    format!("{state}, {total} bytes ({data} after padding)")
+                },
+            );
+            assert_eq!(std::str::from_utf8(&bytes).unwrap().trim_start_matches('.'), "whole", "{way}, {name}={value}");
             assert!(common::ended(child.take(), way).status.success(), "{way}, {name}={value}");
         }
     }
