@@ -27,6 +27,12 @@ pub struct Root {
     dir: Dir,
 }
 
+impl Borrow<Dir> for Root {
+    fn borrow(&self) -> &Dir {
+        &self.dir
+    }
+}
+
 impl Root {
     /// The directory at `path`, which the program names: links on that path
     /// are followed, as the program chose it.
@@ -48,12 +54,13 @@ impl Root {
     /// The regular file at `relative`, opened as `options` say: a directory
     /// is `IsADirectory`, and another kind of entry, as a pipe or a device,
     /// `InvalidInput`, found without waiting for a writer or a reader.
-    pub fn open_file(&self, relative: &str, options: &OpenOptions) -> io::Result<std::fs::File> {
+    pub fn open_file(&self, relative: impl AsRef<Path>, options: &OpenOptions) -> io::Result<std::fs::File> {
+        let relative = at_path(relative.as_ref());
         let mut options = options.clone();
         // A pipe would wait for the other end, and a terminal could become
         // the process's own; on a regular file, `O_NONBLOCK` does nothing.
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
-        let file = self.dir.open_with(at(relative), &options)?.into_std();
+        let file = self.dir.open_with(relative, &options)?.into_std();
         let kind = file.metadata()?.file_type();
         if kind.is_dir() {
             return Err(io::ErrorKind::IsADirectory.into());
@@ -71,8 +78,8 @@ impl Root {
 
     /// What the entry at `relative` is, without following it when it is a
     /// link: the links on the way to it are followed.
-    pub fn entry(&self, relative: &str) -> io::Result<Metadata> {
-        self.dir.symlink_metadata(at(relative))
+    pub fn entry(&self, relative: impl AsRef<Path>) -> io::Result<Metadata> {
+        self.dir.symlink_metadata(at_path(relative.as_ref()))
     }
 
     /// Whether there is a file or a directory at `relative`, following links.
@@ -81,9 +88,9 @@ impl Root {
     }
 
     /// The names of what the directory at `relative` holds, in no order.
-    pub fn names(&self, relative: &str) -> io::Result<Vec<OsString>> {
+    pub fn names(&self, relative: impl AsRef<Path>) -> io::Result<Vec<OsString>> {
         let mut names = Vec::new();
-        for entry in self.dir.read_dir(at(relative))? {
+        for entry in self.dir.read_dir(at_path(relative.as_ref()))? {
             names.push(entry?.file_name());
         }
         Ok(names)
@@ -344,6 +351,10 @@ pub fn temporary(path: &Path) -> bool {
 /// The path of `relative`, `.` for the root itself.
 fn at(relative: &str) -> &Path {
     Path::new(if relative.is_empty() { "." } else { relative })
+}
+
+fn at_path(relative: &Path) -> &Path {
+    if relative.as_os_str().is_empty() { Path::new(".") } else { relative }
 }
 
 #[cfg(test)]

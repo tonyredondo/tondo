@@ -30,6 +30,12 @@ fn main() {
 }
 ```
 
+Keep `src/` and `tests/` as real directories and `tondo.toml`, `tondo.lock` and
+script lockfiles as regular files, even when a link would stay inside the
+project. To share sources, give the shared code its own package and use a
+path dependency. Discovery skips nested links. You can still run a script
+by an explicit path through a link.
+
 - A module is a directory; `pub` makes a declaration visible to other
   modules. Imports name the package first: `app.models`.
 - A module under a directory `internal`, as `app.internal.pricing`, is its

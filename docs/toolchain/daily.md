@@ -436,6 +436,13 @@ commit of a tag and the hash of an archive, so that a build from the same
 lock is a build of the same code. There is no registry and no version
 solver: a dependency is named by where it is.
 
+If a project used symbolic links for `src/` or `tests/`, replace them with
+directories. To share code, put it in a package and add a path dependency.
+Move linked manifests and lockfiles to regular files, preserving their
+contents. This includes a script's own lockfile. Even a link to a sibling
+in the same directory is rejected. Discovery skips links inside the source
+and test trees. You can still name a script directly through a link.
+
 ### In a script
 
 A script is one file, with no `tondo.toml` to write its dependencies in. It

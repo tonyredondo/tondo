@@ -442,9 +442,10 @@ impl Files {
         Files { root: root.to_path_buf(), bounded: OnceCell::new() }
     }
 
-    /// The text of the file at `path`.
-    pub fn text(&self, path: &Path) -> Result<String, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    /// The text of a source file.
+    pub fn text(&self, file: &crate::project::ProjectFile) -> Result<String, String> {
+        let path = &file.path;
+        let text = file.text()?;
         // Only a function with type parameters has anything to find.
         let generic =
             |line: &str| line.split_once("fn ").is_some_and(|(_, f)| f.split('(').next().unwrap().contains('['));

@@ -870,7 +870,6 @@ fn names_from_a_dump_reach_the_disk_by_a_path_only_where_they_say_why() {
 fn package_files_reach_the_disk_by_a_path_only_where_they_say_why() {
     use common::confinement::rust_reaches;
     let reasons: &[(&str, &str, usize, &str)] = &[
-        ("deps.rs", "manifest", 1, "the package's own `tondo.toml`, in the directory the build found it"),
         (
             "embed.rs",
             "resolve",
@@ -882,16 +881,12 @@ fn package_files_reach_the_disk_by_a_path_only_where_they_say_why() {
         ("meta.rs", "run", 4, "the request and the response, in a directory of the process's own"),
         ("meta.rs", "build", 2, "the directory of the build in the cache, under a key of the program's text"),
         ("meta.rs", "build_in", 2, "the program's text and its executable, in that directory"),
-        (
-            "driver.rs",
-            "bytes",
-            1,
-            "a source of the build, its manifest or a file of the repository `env.build()` reports, by the path the build found it",
-        ),
+        ("project.rs", "bytes", 1, "a directly named script or a file of the repository `env.build()` reports"),
         ("main.rs", "cached_executable", 2, "the executable in the cache, under the key the build's files make"),
     ];
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let sources: [Source; 8] = [
+    let sources: [Source; 9] = [
+        (manifest.join("src/project.rs"), rust_reaches, &["bytes", "listed", "sources", "test_sources", "walk_below"]),
         (manifest.join("src/deps.rs"), rust_reaches, &["inside", "read", "path", "generator", "manifest"]),
         (
             manifest.join("src/embed.rs"),

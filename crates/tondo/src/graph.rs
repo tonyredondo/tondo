@@ -3,8 +3,9 @@
 //! and what each module imports, as text, JSON, Graphviz or Mermaid.
 
 use crate::diag::Diagnostics;
+use crate::project::ProjectFile;
 use crate::source::SourceMap;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub struct Graph {
@@ -71,13 +72,15 @@ pub fn graph(path: &Path) -> Result<Graph, String> {
         let module = Module { name: name.clone(), package: name, files, imports: Vec::new(), embeds: Vec::new() };
         let mut graph =
             Graph { root: path, project: false, focus: None, packages: vec![package], modules: vec![module] };
-        resolve_imports(&mut graph, &[Vec::new()])?;
+        let script = ProjectFile::direct(graph.root.clone(), Vec::new());
+        resolve_imports(&mut graph, &[Vec::new()], &BTreeMap::from([(script.path.clone(), script)]))?;
         return Ok(graph);
     };
     let resolved = crate::deps::resolve(&root, None)?;
     let mut packages = Vec::new();
     let mut modules: Vec<Module> = Vec::new();
     let mut aliases = Vec::new();
+    let mut inputs = BTreeMap::new();
     for package in &resolved {
         let named = |list: &[(String, usize)]| -> Vec<(String, String)> {
             let mut named: Vec<_> = list.iter().map(|(alias, i)| (alias.clone(), resolved[*i].name.clone())).collect();
@@ -87,12 +90,14 @@ pub fn graph(path: &Path) -> Result<Graph, String> {
         let (files, _) = package.sources(Some(crate::driver::target()))?;
         for file in files {
             let name = file.module.join(".");
+            let path = file.path.clone();
+            inputs.insert(path.clone(), file);
             match modules.iter_mut().find(|m| m.name == name) {
-                Some(module) => module.files.push(file.path),
+                Some(module) => module.files.push(path),
                 None => modules.push(Module {
                     name,
                     package: package.name.clone(),
-                    files: vec![file.path],
+                    files: vec![path],
                     imports: Vec::new(),
                     embeds: Vec::new(),
                 }),
@@ -120,7 +125,7 @@ pub fn graph(path: &Path) -> Result<Graph, String> {
         .find(|m| m.files.iter().any(|f| f.parent() == Some(dir)))
         .map(|m| m.name.clone());
     let mut graph = Graph { root, project: true, focus, packages, modules };
-    resolve_imports(&mut graph, &aliases)?;
+    resolve_imports(&mut graph, &aliases, &inputs)?;
     Ok(graph)
 }
 
@@ -139,14 +144,24 @@ pub fn project_of(path: &Path) -> Option<PathBuf> {
 
 /// Fills in each module's imports, read from its files: a standard
 /// module, one of its package, or one of a dependency by its alias.
-fn resolve_imports(graph: &mut Graph, aliases: &[Vec<(String, String)>]) -> Result<(), String> {
+fn resolve_imports(
+    graph: &mut Graph,
+    aliases: &[Vec<(String, String)>],
+    inputs: &BTreeMap<PathBuf, ProjectFile>,
+) -> Result<(), String> {
     let paths: Vec<(usize, PathBuf)> =
         graph.modules.iter().enumerate().flat_map(|(i, m)| m.files.iter().map(move |f| (i, f.clone()))).collect();
-    let parsed = crate::parallel::map(&paths, 1, |(_, path)| written_imports(path));
+    let parsed = crate::parallel::map(&paths, 1, |(_, path)| {
+        inputs[path].text().map(|text| {
+            let embeds = crate::embed::calls(path, &text);
+            (written_imports(path, text), embeds)
+        })
+    });
     let mut standard = BTreeSet::new();
     for ((index, path), imports) in paths.into_iter().zip(parsed) {
         let package = graph.packages.iter().position(|p| p.name == graph.modules[index].package).unwrap_or(0);
-        for (written, line) in imports? {
+        let (imports, embeds) = imports?;
+        for (written, line) in imports {
             let module = resolved(&written, &graph.packages[package].name, &aliases[package]);
             if written[0] == "std" {
                 standard.insert(module.clone());
@@ -156,8 +171,7 @@ fn resolve_imports(graph: &mut Graph, aliases: &[Vec<(String, String)>]) -> Resu
                 imports.push(Import { module, file: path.clone(), line });
             }
         }
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        for (_, written, line) in crate::embed::calls(&path, &text) {
+        for (_, written, line) in embeds {
             if let Ok(found) = crate::embed::resolve(&path, &written) {
                 graph.modules[index].embeds.push(Embed { path: found.path(), file: path.clone(), line: line as u32 });
             }
@@ -171,17 +185,16 @@ fn resolve_imports(graph: &mut Graph, aliases: &[Vec<(String, String)>]) -> Resu
 }
 
 /// The imports of a file as written, each with its line.
-fn written_imports(path: &Path) -> Result<Vec<(Vec<String>, u32)>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+fn written_imports(path: &Path, text: String) -> Vec<(Vec<String>, u32)> {
     let mut sources = SourceMap::default();
     let file = sources.add(path, text);
     let module = crate::parser::parse_file(sources.file(file), &mut Diagnostics::default());
     let file = sources.file(file);
-    Ok(module
+    module
         .imports
         .iter()
         .map(|i| (i.path.iter().map(|p| p.name.clone()).collect(), file.line_col(i.span.start).0 as u32))
-        .collect())
+        .collect()
 }
 
 /// The whole path of the module an import names, in a package with these
@@ -202,7 +215,7 @@ impl Graph {
         let package = &self.packages[0];
         let aliases: Vec<(String, String)> =
             package.dependencies.iter().chain(&package.dev_dependencies).cloned().collect();
-        let written = written_imports(path).unwrap_or_default();
+        let written = written_imports(path, std::fs::read_to_string(path).unwrap_or_default());
         written.iter().map(|(written, _)| resolved(written, &package.name, &aliases)).collect()
     }
 

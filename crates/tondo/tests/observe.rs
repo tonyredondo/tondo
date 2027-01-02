@@ -18410,13 +18410,10 @@ fn a_script_named_by_its_path_is_shown_from_where_it_may_be_read() {
     assert_eq!(source, json!({ "name": name }));
 }
 
-/// A project whose `src` is a link to a directory outside it. A program
-/// that runs here is the user's own, so the editor gets its files through
-/// the link, as it gets a script by the path it was run by; a dump of the
-/// same build names the same files, and may come from anywhere, so the
-/// editor gets none of them through the link.
+/// A project cannot make analysis or the editor read a source directory
+/// outside the package through its `src` name.
 #[test]
-fn a_linked_source_directory_is_followed_only_by_a_program_that_runs_here() {
+fn a_linked_source_directory_is_refused_without_reading_it() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return;
     }
@@ -18426,14 +18423,39 @@ fn a_linked_source_directory_is_followed_only_by_a_program_that_runs_here() {
     std::fs::create_dir_all(shared.join("src")).unwrap();
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("tondo.toml"), "[package]\nname = \"linked\"\n").unwrap();
-    std::fs::write(shared.join("src/main.to"), "fn main() {\n    panic(\"boom\")\n}\n").unwrap();
+    let secret = "source text outside the package";
+    std::fs::write(shared.join("src/main.to"), secret).unwrap();
     std::os::unix::fs::symlink("../shared/src", project.join("src")).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let checked = common::command(tondo).args(["check", "."]).current_dir(&project).output().unwrap();
+    let error = String::from_utf8_lossy(&checked.stderr);
+    assert!(!checked.status.success(), "{error}");
+    assert!(error.contains("src") && error.contains("it is a link"), "{error}");
+    assert!(!error.contains(secret), "{error}");
+}
+
+#[test]
+fn a_dump_cannot_follow_a_source_directory_linked_after_the_build() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("linked-after-build");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (project, shared) = (dir.join("linked"), dir.join("shared"));
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("tondo.toml"), "[package]\nname = \"linked\"\n").unwrap();
+    std::fs::write(project.join("src/main.to"), "fn main() {\n    panic(\"boom\")\n}\n").unwrap();
     let tondo = env!("CARGO_BIN_EXE_tondo");
     let built =
         common::command(tondo).args(["build", ".", "--output", "panics"]).current_dir(&project).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     common::command(project.join("panics")).env("TONDO_DUMP", dir.join("dumps")).output().unwrap();
     let dump = std::fs::read_dir(dir.join("dumps")).unwrap().next().unwrap().unwrap().path();
+    // A valid build can later find its source directory replaced by a link.
+    // Even identical bytes do not let an external dump cross that boundary.
+    std::fs::rename(project.join("src"), shared.join("src")).unwrap();
+    std::os::unix::fs::symlink("../shared/src", project.join("src")).unwrap();
     // Without the file, a dump's frame is shown by its name, and by a
     // reference to the commit it was built from when its table names a
     // repository, as a checkout of this one does.
@@ -18451,28 +18473,17 @@ fn a_linked_source_directory_is_followed_only_by_a_program_that_runs_here() {
         }),
         false => json!({ "name": "src/main.to" }),
     };
-    // Each session, and where the editor is shown `main`.
-    let rows = [
-        (
-            "a program that runs here",
-            json!({ "program": ".", "cwd": project }),
-            json!({ "name": "src/main.to", "path": project.join("src/main.to") }),
-        ),
-        ("a dump of the same build", json!({ "dump": dump, "cwd": project }), elsewhere),
-    ];
-    for (session, launch, expected) in rows {
-        let mut adapter = Adapter::start();
-        adapter.ask("initialize", json!({ "adapterID": "tondo" }));
-        adapter.ask("launch", launch);
-        adapter.ask("setExceptionBreakpoints", json!({ "filters": ["panic"] }));
-        adapter.ask("configurationDone", json!({}));
-        let stopped = adapter.until("stopped");
-        let trace = adapter.ask("stackTrace", json!({ "threadId": stopped["threadId"] }));
-        let frames = trace["stackFrames"].as_array().unwrap();
-        let main = frames.iter().find(|frame| frame["name"] == "main").unwrap_or_else(|| panic!("{trace}"));
-        adapter.stop();
-        assert_eq!(main["source"], expected, "{session}");
-    }
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("launch", json!({ "dump": dump, "cwd": project }));
+    adapter.ask("setExceptionBreakpoints", json!({ "filters": ["panic"] }));
+    adapter.ask("configurationDone", json!({}));
+    let stopped = adapter.until("stopped");
+    let trace = adapter.ask("stackTrace", json!({ "threadId": stopped["threadId"] }));
+    let frames = trace["stackFrames"].as_array().unwrap();
+    let main = frames.iter().find(|frame| frame["name"] == "main").unwrap_or_else(|| panic!("{trace}"));
+    adapter.stop();
+    assert_eq!(main["source"], elsewhere);
 }
 
 #[test]

@@ -14637,6 +14637,24 @@ those a program embeds through `tondo check` and `tondo run`. A guard reads
 keys' readers for every line that reaches the disk by a path, and holds
 each to a reason.
 
+## Project discovery keeps the package directory open
+
+The compiler reads the files it discovers again when checking the
+build cache or listing the package's API. Reopening the package by
+name could pick up a replacement directory between those steps.
+Each listed source keeps the open package directory and its relative
+name so that those reads stay under the same directory.
+
+This changes the earlier rule for a project with a linked `src`.
+The source and test roots must be directories in the package.
+The manifest and lockfiles, including a script's lockfile, must be
+regular files. Even a link within the package fails for these entries.
+A lock update writes beside the existing file in its open directory.
+
+To share sources, put them in a package and use a path dependency.
+Discovery still skips nested links, and a script named explicitly
+can still be a link (toolchain §§2, 3 and 5).
+
 ## Only the signing has the keys
 
 The step of CI that packed `tondo` for macOS had the certificate and the

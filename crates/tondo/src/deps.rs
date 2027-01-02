@@ -8,6 +8,9 @@ use crate::toml::{self, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+const MANIFEST: &str = "tondo.toml";
+const LOCK: &str = "tondo.lock";
+
 pub struct Package {
     /// The package name: the first segment of its module paths, unique in
     /// the graph.
@@ -59,7 +62,7 @@ impl Package {
     /// the module of its name, or those of its directory.
     pub fn sources(&self, target: Option<crate::project::Target>) -> Result<(Vec<ProjectFile>, usize), String> {
         match &self.script {
-            Some(file) => Ok((vec![ProjectFile { path: file.clone(), module: vec![self.name.clone()] }], 0)),
+            Some(file) => Ok((vec![ProjectFile::direct(file.clone(), vec![self.name.clone()])], 0)),
             None => crate::project::sources(&self.dir, &self.name, target),
         }
     }
@@ -94,6 +97,84 @@ impl PackageFile {
     /// Where it is, for a message or to watch it, never to read it.
     pub fn path(&self) -> PathBuf {
         self.dir.join(&self.name)
+    }
+}
+
+/// A package control file, reached from its directory held open. Its final
+/// name must be a regular file rather than a link, and writes replace it
+/// atomically without following a link planted at that name.
+struct ControlFile {
+    root: crate::confined::Root,
+    name: PathBuf,
+    path: PathBuf,
+}
+
+impl crate::confined::Root {
+    /// The regular file at `relative`, open to read without following a
+    /// link at its final name. Links in the directories before it remain
+    /// confined to this root.
+    pub(crate) fn open_regular_nofollow(&self, relative: impl AsRef<Path>) -> std::io::Result<std::fs::File> {
+        use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt as _};
+        self.open_file(relative, cap_std::fs::OpenOptions::new().read(true).follow(FollowSymlinks::No))
+    }
+}
+
+impl ControlFile {
+    fn below(dir: &Path, name: &str) -> Result<ControlFile, String> {
+        Self::at(&dir.join(name))
+    }
+
+    fn at(path: &Path) -> Result<ControlFile, String> {
+        let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let name =
+            path.file_name().ok_or_else(|| format!("cannot read {}: it has no file name", path.display()))?.into();
+        let root = crate::confined::Root::open(parent)
+            .map_err(|error| format!("cannot read {}: {error}", parent.display()))?;
+        Ok(ControlFile { root, name, path: path.to_path_buf() })
+    }
+
+    /// Its text, or none when the name is missing or is not a regular file.
+    /// A link is an error even when it points to a regular file inside the
+    /// package, so project-controlled control names have one meaning.
+    fn read(&self) -> Result<Option<String>, String> {
+        let found = match self.root.entry(&self.name) {
+            Ok(found) => found,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("cannot read {}: {error}", self.path.display())),
+        };
+        if found.file_type().is_symlink() {
+            return Err(format!("cannot read {}: it is a link", self.path.display()));
+        }
+        if !found.is_file() {
+            return Ok(None);
+        }
+        let mut text = String::new();
+        let mut file = self
+            .root
+            .open_regular_nofollow(&self.name)
+            .map_err(|error| format!("cannot read {}: {error}", self.path.display()))?;
+        std::io::Read::read_to_string(&mut file, &mut text)
+            .map_err(|error| format!("cannot read {}: {error}", self.path.display()))?;
+        Ok(Some(text))
+    }
+
+    fn write(&self, text: &str) -> std::io::Result<()> {
+        use std::{borrow::Borrow, io};
+        // Self::at keeps only the last component. Place the new file beside
+        // that name under the same open directory, never at a link's target.
+        let name = self.name.as_os_str();
+        let permissions = match self.root.entry(name) {
+            Ok(found) if found.file_type().is_symlink() => {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "it is a link"));
+            }
+            Ok(found) if !found.is_file() => {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "it is not a regular file"));
+            }
+            Ok(found) => Some(found.permissions()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        crate::confined::write_beside(self.root.borrow(), name, text.as_bytes(), permissions)
     }
 }
 
@@ -311,12 +392,10 @@ fn script_manifest(path: &Path) -> Result<Manifest, String> {
 
 /// Reads `tondo.toml` in `dir`; a missing file declares nothing.
 fn manifest(dir: &Path) -> Result<Manifest, String> {
-    let path = dir.join("tondo.toml");
+    let file = ControlFile::below(dir, MANIFEST)?;
+    let path = &file.path;
     let mut manifest = Manifest::empty();
-    if !path.is_file() {
-        return Ok(manifest);
-    }
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let Some(text) = file.read()? else { return Ok(manifest) };
     let at = |line: usize, message: String| format!("{}:{line}: {message}", path.display());
     for table in toml::parse(&text).map_err(|e| format!("{}: {e}", path.display()))? {
         match (table.name.as_str(), table.array) {
@@ -605,8 +684,10 @@ fn dependency(alias: &str, value: &Value) -> Result<Source, String> {
 /// dependencies to resolve again, all of them when empty.
 pub fn resolve(dir: &Path, update: Option<&[String]>) -> Result<Vec<Package>, String> {
     let script = !dir.is_dir();
-    let lock_path = if script { script_lock(dir) } else { dir.join("tondo.lock") };
-    let mut pins = read_lock(&lock_path)?;
+    let lock_path = if script { script_lock(dir) } else { dir.join(LOCK) };
+    let lock_file = ControlFile::at(&lock_path)?;
+    let locked = lock_file.read()?;
+    let mut pins = read_lock(&lock_path, locked.as_deref())?;
     // What this process resolved for a lock it could not write.
     if script && update.is_none() {
         let unwritten = UNWRITTEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -635,9 +716,9 @@ pub fn resolve(dir: &Path, update: Option<&[String]>) -> Result<Vec<Package>, St
         package.tests_only = !reached;
     }
     let text = write_lock(&resolver.used);
-    let current = std::fs::read_to_string(&lock_path).ok();
+    let current = lock_file.read()?;
     if current.as_deref() != Some(text.as_str()) && (current.is_some() || !resolver.used.is_empty()) {
-        match std::fs::write(&lock_path, text) {
+        match lock_file.write(&text) {
             Ok(()) => {}
             // A script runs where it was installed, which its user may not
             // be able to write: it goes on, and says so once.
@@ -836,11 +917,11 @@ impl Resolver<'_> {
     }
 }
 
-fn read_lock(path: &Path) -> Result<BTreeMap<String, String>, String> {
+fn read_lock(path: &Path, text: Option<&str>) -> Result<BTreeMap<String, String>, String> {
     let mut pins = BTreeMap::new();
-    let Ok(text) = std::fs::read_to_string(path) else { return Ok(pins) };
+    let Some(text) = text else { return Ok(pins) };
     let invalid = |e: String| format!("{}: {e}; delete it to fetch the dependencies again", path.display());
-    for table in toml::parse(&text).map_err(invalid)? {
+    for table in toml::parse(text).map_err(invalid)? {
         if table.name != "package" {
             continue;
         }
@@ -977,6 +1058,94 @@ fn archive(alias: &str, url: &fetch::Archive, expected: Option<&Sha256>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nofollow_control_files_refuse_links_and_write_regular_files() {
+        use crate::confined::{
+            Root,
+            confinement::{self, Outside},
+        };
+        let base = std::env::temp_dir().join(format!("tondo-nofollow-control-{}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let layout = confinement::lay_out(&base);
+        let target = layout.outside.join("control.txt");
+        let name = layout.root.join("control.txt");
+        std::fs::write(&target, "outside\n").unwrap();
+        std::os::unix::fs::symlink(&target, &name).unwrap();
+        let before = Outside::take(&layout);
+        let root = Root::open(&layout.root).unwrap();
+        let file = ControlFile::at(&name).unwrap();
+        assert!(root.open_regular_nofollow("control.txt").is_err());
+        assert!(file.write("changed\n").is_err());
+        assert_eq!(Outside::take(&layout), before);
+
+        std::fs::remove_file(&name).unwrap();
+        file.write("inside\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&name).unwrap(), "inside\n");
+        // A target outside the root would fail even on a following open.
+        // An internal link distinguishes the two operations.
+        std::os::unix::fs::symlink("control.txt", layout.root.join("alias")).unwrap();
+        assert!(root.open_regular("alias").is_ok());
+        assert!(root.open_regular_nofollow("alias").is_err());
+        assert!(ControlFile::below(&layout.root, "alias").unwrap().write("changed\n").is_err());
+        assert_eq!(std::fs::read_to_string(name).unwrap(), "inside\n");
+        assert!(confinement::no_temporary_files(&layout.root), "a write left its temporary file");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn package_control_files_refuse_links_and_keep_regular_files() {
+        if !cfg!(any(target_os = "linux", target_os = "macos")) {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("tondo-control-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (project, outside) = (base.join("project"), base.join("outside"));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        // The script itself can be a link. Its lock and the project's
+        // control files must be direct even when their target is local.
+        std::fs::write(project.join("tool.to"), "fn main() {}\n").unwrap();
+        let script = project.join("alias.to");
+        std::os::unix::fs::symlink("tool.to", &script).unwrap();
+        assert!(resolve(&script, None).is_ok());
+        let local = project.join("local");
+        std::fs::write(&local, "").unwrap();
+        for path in [project.join(MANIFEST), project.join(LOCK), script_lock(&script)] {
+            std::os::unix::fs::symlink("local", &path).unwrap();
+            let control = ControlFile::at(&path).unwrap();
+            assert!(control.read().unwrap_err().contains("it is a link"));
+            assert!(control.write("changed").is_err());
+            if path == script_lock(&script) {
+                assert!(resolve(&script, None).err().unwrap().contains("it is a link"));
+            }
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(std::fs::read(&local).unwrap(), b"");
+        }
+        let secret = "outside manifest text";
+        std::fs::write(outside.join(MANIFEST), secret).unwrap();
+        std::os::unix::fs::symlink(outside.join(MANIFEST), project.join(MANIFEST)).unwrap();
+        let error = manifest(&project).err().unwrap();
+        assert!(error.contains("it is a link"), "{error}");
+        assert!(!error.contains(secret), "{error}");
+
+        std::fs::remove_file(project.join(MANIFEST)).unwrap();
+        std::fs::write(project.join(MANIFEST), "[package]\nname = \"inside\"\n").unwrap();
+        assert_eq!(manifest(&project).unwrap().name.as_deref(), Some("inside"));
+
+        let lock = ControlFile::below(&project, LOCK).unwrap();
+        let target = outside.join(LOCK);
+        std::os::unix::fs::symlink(&target, project.join(LOCK)).unwrap();
+        assert!(lock.read().unwrap_err().contains("it is a link"));
+        assert!(lock.write("changed\n").is_err());
+        assert!(!target.exists());
+
+        std::fs::remove_file(project.join(LOCK)).unwrap();
+        let text = write_lock(&BTreeMap::new());
+        lock.write(&text).unwrap();
+        assert_eq!(std::fs::read_to_string(project.join(LOCK)).unwrap(), text);
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     /// The command a message suggests is pasted in a shell: each value of
     /// the line it comes from is one word there.

@@ -2931,6 +2931,8 @@ fn guide_command(args: &[OsString]) -> Result<ExitCode, String> {
 /// `tondo api`: the declarations of a standard module, a module of the
 /// project or its dependencies, or a file; the whole package without one.
 fn api_command(args: &[OsString]) -> Result<ExitCode, String> {
+    use tondo::project::ProjectFile;
+    type Module = (String, Vec<ProjectFile>, bool);
     let (mut private, mut list, mut json, mut project, mut target) = (false, false, false, PathBuf::from("."), None);
     let (mut search, mut diff) = (None, None);
     let mut rest = args.iter().peekable();
@@ -2965,9 +2967,9 @@ fn api_command(args: &[OsString]) -> Result<ExitCode, String> {
         return Ok(if breaks { ExitCode::FAILURE } else { ExitCode::SUCCESS });
     }
     // The modules of the project and of its dependencies, by name.
-    let modules = || -> Result<Vec<(String, Vec<PathBuf>, bool)>, String> {
+    let modules = || -> Result<Vec<Module>, String> {
         let packages = tondo::deps::resolve(&project, None)?;
-        let mut modules: Vec<(String, Vec<PathBuf>, bool)> = Vec::new();
+        let mut modules: Vec<Module> = Vec::new();
         for (index, package) in packages.iter().enumerate() {
             let (files, _) = package.sources(Some(tondo::driver::target()))?;
             let visible = |file: &tondo::project::ProjectFile| {
@@ -2976,8 +2978,8 @@ fn api_command(args: &[OsString]) -> Result<ExitCode, String> {
             for file in files.into_iter().filter(visible) {
                 let name = file.module.join(".");
                 match modules.iter_mut().find(|(n, _, _)| *n == name) {
-                    Some((_, paths, _)) => paths.push(file.path),
-                    None => modules.push((name, vec![file.path], index == 0)),
+                    Some((_, paths, _)) => paths.push(file),
+                    None => modules.push((name, vec![file], index == 0)),
                 }
             }
         }
@@ -2988,13 +2990,14 @@ fn api_command(args: &[OsString]) -> Result<ExitCode, String> {
         Some(file) if file.ends_with(".to") => Path::new(file),
         _ => &project,
     });
-    let render = |paths: &[PathBuf]| -> Result<String, String> {
+    let render = |paths: &[ProjectFile]| -> Result<String, String> {
         let mut out = String::new();
-        for path in paths {
+        for file in paths {
+            let path = &file.path;
             // A `.proto` file shows as the Tondo a build makes of it.
             let text = match path.extension().is_some_and(|e| e == "proto") {
                 true => tondo::driver::proto_tondo(path).unwrap_or_default(),
-                false => files.text(path)?,
+                false => files.text(file)?,
             };
             out.push_str(&tondo::api::render(&text, private));
         }
@@ -3074,7 +3077,9 @@ fn api_command(args: &[OsString]) -> Result<ExitCode, String> {
     // project.
     let (key, shown) = match target {
         Some(name) if let Some(text) = tondo::api::shown(&name) => ("module", vec![(name, text)]),
-        Some(file) if file.ends_with(".to") => ("file", vec![(file.clone(), render(&[PathBuf::from(file)])?)]),
+        Some(file) if file.ends_with(".to") => {
+            ("file", vec![(file.clone(), render(&[ProjectFile::direct(PathBuf::from(file), Vec::new())])?)])
+        }
         Some(name) => {
             let modules = modules().unwrap_or_default();
             match modules.iter().find(|(n, _, _)| *n == name) {
