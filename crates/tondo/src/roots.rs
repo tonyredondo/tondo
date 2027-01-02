@@ -276,52 +276,58 @@ pub enum Found {
 }
 
 impl Roots {
-    /// Where `file` is, for a tool that runs in `root`. A program that runs
-    /// here, `live`, gives its names as they are, which are read so. A
-    /// dump's or a recording's may come from anywhere: one a build would not
-    /// give is `Lost`, and one it would is read below `root`, so that a link
-    /// that leaves it is nothing there.
+    /// Where a file recorded by the build is, for a tool that runs in
+    /// `root`. A program that runs here, `live`, gives its local names as
+    /// they are, while this lookup still uses the build's file table to
+    /// decide what may come from a repository. A dump's or a recording's may
+    /// come from anywhere: a file outside that table is `Lost`, and one in it
+    /// is read below `root`, so that a link that leaves it is nothing there.
     pub fn find(&self, root: &Path, file: &str, live: bool) -> Found {
-        if !live && !clean(file) {
+        if !clean(file) {
             return Found::Lost;
         }
         // The standard library's comes with `tondo`.
         if file.starts_with("<std>/") {
             return Found::Elsewhere;
         }
+        let Some(known) = self.files.get(file) else {
+            return Found::Lost;
+        };
         let here = root.join(file);
-        let known = self.files.get(file);
         let read = match live {
             true => std::fs::read(&here),
             false => read_below(root, file),
         };
-        match (read, known, self.place(file)) {
-            (Ok(text), Some(built), _) if hash(&text) == *built => Found::Same(here),
-            (Ok(_), None, _) => Found::Same(here),
-            (_, _, Some((root, _))) if !root.repository.is_empty() => Found::Elsewhere,
-            (Ok(_), ..) => Found::Changed(here),
+        match (read, self.place(file)) {
+            (Ok(text), _) if hash(&text) == *known => Found::Same(here),
+            (_, Some((root, _))) if !root.repository.is_empty() => Found::Elsewhere,
+            (Ok(_), _) => Found::Changed(here),
             _ => Found::Lost,
         }
     }
 
-    /// The text of `file` at its commit, from what `tondo` has of its
-    /// repository, or from there: only what that file needs, with the
-    /// credentials `git` has. It stays in the cache, under the hash of its
+    /// Look up the build's copy locally. Only the caller may allow Git to
+    /// use its credentials with the repository named by the build.
+    /// The file stays in the cache, under the hash of its
     /// repository, commit and path.
-    pub fn fetch(&self, file: &str) -> Result<PathBuf, String> {
+    pub fn fetch(&self, file: &str, fetch_sources: bool) -> Result<(PathBuf, Vec<u8>), String> {
         if !clean(file) {
             return Err(format!("`{file}` is not a name a build gives its files"));
         }
         if let Some(name) = file.strip_prefix("<std>/") {
             return standard(name);
         }
+        let built = self.files.get(file).ok_or_else(|| format!("`{file}` is not a file of the build"))?;
         let (root, path) = self.place(file).ok_or_else(|| format!("no repository is known for {file}"))?;
-        kept(&[&root.repository, &root.commit, &path], file, || {
+        kept(&[&root.repository, &root.commit, &path], file, built, || {
             // What fetching the dependency left in the cache, read below it.
             let checkout = crate::driver::cache_dir().join("deps").join(format!("git-{}", root.commit));
             match read_below(&checkout, &path) {
                 Ok(bytes) => Ok(bytes),
-                Err(_) => from_repository(&root.repository, &root.commit, &path),
+                Err(_) if fetch_sources => from_repository(&root.repository, &root.commit, &path),
+                Err(_) => Err(format!(
+                    "{file} is not cached. If you trust the build's repository, pass --fetch-sources to allow Git to use your credentials"
+                )),
             }
         })
     }
@@ -351,14 +357,31 @@ fn read_below(dir: &Path, name: &str) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// A repository or cache may provide only the bytes the build recorded for
+/// `file`; its root and commit alone do not authorize different contents.
+fn verify_hash(file: &str, built: &str, bytes: &[u8]) -> Result<(), String> {
+    match hash(bytes) == built {
+        true => Ok(()),
+        false => Err(format!("{file} does not match the file recorded by the build")),
+    }
+}
+
 /// The cache's copy of `file`, what `identity` names, as `bring` gives it
 /// the first time: in `sources`, a directory only its user reads, under the
 /// SHA-256 of `identity` and by the file's own name, as an editor shows it.
 /// A copy there is read without following a link, and one written goes
 /// through a file of its own and a rename, which replaces a link at its
 /// name rather than write through it.
-fn kept(identity: &[&str], file: &str, bring: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<PathBuf, String> {
+/// Return the checked bytes alongside the path so the editor never has
+/// to reopen a name after checking what was there.
+fn kept(
+    identity: &[&str],
+    file: &str,
+    built: &str,
+    bring: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> Result<(PathBuf, Vec<u8>), String> {
     use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+    use std::io::Read;
     let sources = crate::driver::cache_dir().join("sources");
     let cannot = |what: &str, error: &dyn std::fmt::Display| format!("cannot {what} {}: {error}", sources.display());
     private(&sources).map_err(|e| cannot("make", &e))?;
@@ -373,8 +396,18 @@ fn kept(identity: &[&str], file: &str, bring: impl FnOnce() -> Result<Vec<u8>, S
     let copy = format!("{key}/{name}");
     let mut options = cap_std::fs::OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
-    if below.open_file(&copy, &options).is_err() {
-        let bytes = bring()?;
+    let cached = below.open_file(&copy, &options);
+    let missing = cached.is_err();
+    let bytes = match cached {
+        Ok(mut input) => {
+            let mut bytes = Vec::new();
+            input.read_to_end(&mut bytes).map_err(|e| cannot("read in", &e))?;
+            bytes
+        }
+        Err(_) => bring()?,
+    };
+    verify_hash(file, built, &bytes)?;
+    if missing {
         let directory = match below.unlinked(&key) {
             Ok(directory) => directory,
             Err(crate::confined::Unlinked::Link(_)) => return Err(cannot("use a link in", &key)),
@@ -382,7 +415,7 @@ fn kept(identity: &[&str], file: &str, bring: impl FnOnce() -> Result<Vec<u8>, S
         };
         crate::confined::write_beside(&directory, name.as_ref(), &bytes, None).map_err(|e| cannot("write in", &e))?;
     }
-    Ok(sources.join(copy))
+    Ok((sources.join(copy), bytes))
 }
 
 /// Makes `dir`, readable by its user alone.
@@ -394,10 +427,10 @@ fn private(dir: &Path) -> std::io::Result<()> {
 
 /// A file of the standard library, as this `tondo` has it, kept under the
 /// hash of its text.
-fn standard(name: &str) -> Result<PathBuf, String> {
+fn standard(name: &str) -> Result<(PathBuf, Vec<u8>), String> {
     let path = name.strip_suffix(".to").unwrap_or(name);
     let text = crate::stdlib::file(path).ok_or_else(|| format!("the standard library has no {name}"))?;
-    kept(&["<std>", text, name], name, || Ok(text.as_bytes().to_vec()))
+    kept(&["<std>", text, name], name, &hash(text.as_bytes()), || Ok(text.as_bytes().to_vec()))
 }
 
 /// A file at a commit: a repository without its files is cloned once, and
@@ -490,6 +523,34 @@ mod tests {
         assert_eq!(written.place("src/main.to").unwrap().1, "api/src/main.to");
     }
 
+    #[test]
+    fn only_files_recorded_by_the_build_are_sources() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let file = "Cargo.toml";
+        let mut recorded = roots("https://github.com/a/b", "");
+
+        for live in [false, true] {
+            assert_eq!(recorded.find(here, file, live), Found::Lost);
+        }
+        assert_eq!(recorded.fetch(file, true), Err(format!("`{file}` is not a file of the build")));
+
+        let bytes = std::fs::read(here.join(file)).unwrap();
+        recorded.files.insert(file.into(), hash(&bytes));
+        assert_eq!(recorded.find(here, file, false), Found::Same(here.join(file)));
+        assert_eq!(recorded.find(here, "<std>/http/server.to", false), Found::Elsewhere);
+    }
+
+    #[test]
+    fn a_fetched_file_must_have_the_recorded_hash() {
+        let bytes = b"fn main() {}\n";
+        let built = hash(bytes);
+        assert_eq!(verify_hash("src/main.to", &built, bytes), Ok(()));
+        assert_eq!(
+            verify_hash("src/main.to", &built, b"a different file\n"),
+            Err("src/main.to does not match the file recorded by the build".into())
+        );
+    }
+
     /// A name a build would not give, in a table or as a frame names a
     /// file, reaches no file: the table drops it, and a tool neither places,
     /// finds nor fetches it.
@@ -517,7 +578,7 @@ mod tests {
             if !case.clean {
                 check("is placed", table.place(name).is_some());
                 check("is found", table.find(Path::new("."), name, false) != Found::Lost);
-                check("is fetched", table.fetch(name).is_ok());
+                check("is fetched", table.fetch(name, true).is_ok());
             }
         }
         for (commit, whole, why) in COMMITS {

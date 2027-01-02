@@ -424,10 +424,24 @@ anything is fetched. A repository that git reaches only through another
 program, as `codecommit::` or `s3://`, is cloned first, and added with
 `--path`.
 
+Before fetching an archive over `http://`, give its `sha256`. For a Git
+repository over `http://` or `git://`, give the full commit as `rev` (40
+or 64 hexadecimal digits). Get that value from a source you trust.
+An existing pin in `tondo.lock` for the same source also works unless
+`tondo update` is refreshing it. An archive can redirect only to HTTPS.
+Git follows no HTTP redirects. If a repository moves, update its address.
+
 `tondo.lock` records what each git or URL dependency resolved to, the
 commit of a tag and the hash of an archive, so that a build from the same
 lock is a build of the same code. There is no registry and no version
 solver: a dependency is named by where it is.
+
+If a project used symbolic links for `src/` or `tests/`, replace them with
+directories. To share code, put it in a package and add a path dependency.
+Move linked manifests and lockfiles to regular files, preserving their
+contents. This includes a script's own lockfile. Even a link to a sibling
+in the same directory is rejected. Discovery skips links inside the source
+and test trees. You can still name a script directly through a link.
 
 ### In a script
 

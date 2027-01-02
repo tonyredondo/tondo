@@ -440,6 +440,7 @@ impl Debuggee {
 pub struct Builds<'a> {
     pub program: BuildProgram<'a>,
     pub tests: BuildTests<'a>,
+    pub fetch_sources: bool,
 }
 
 pub type BuildProgram<'a> = &'a dyn Fn(&Path, bool) -> Result<Option<PathBuf>, String>;
@@ -531,7 +532,7 @@ pub fn serve(builds: Builds) -> Result<(), String> {
         if let Some(dumped) = &dumped
             && !matches!(command, "initialize" | "launch" | "disconnect" | "terminate")
         {
-            let result = dumped.answer(command, arguments);
+            let result = dumped.answer(command, arguments, builds.fetch_sources);
             editor.respond(&request, result);
             if command == "configurationDone" {
                 let first = dumped.tasks.first().map_or(json!(1), |t| t["id"].clone());
@@ -628,7 +629,7 @@ pub fn serve(builds: Builds) -> Result<(), String> {
                         let body = json!({ "progressId": id, "title": title, "requestId": seq, "cancellable": true });
                         editor.event("progressStart", body);
                     }
-                    let result = handle(program, command, arguments, &mut breakpoints);
+                    let result = handle(program, command, arguments, &mut breakpoints, builds.fetch_sources);
                     running.store(0, Ordering::SeqCst);
                     if progress {
                         editor.event("progressEnd", json!({ "progressId": id }));
@@ -639,7 +640,7 @@ pub fn serve(builds: Builds) -> Result<(), String> {
                         false => result,
                     }
                 }
-                Some(program) => handle(program, command, arguments, &mut breakpoints),
+                Some(program) => handle(program, command, arguments, &mut breakpoints, builds.fetch_sources),
             },
         };
         let ending = matches!(command, "disconnect" | "terminate");
@@ -758,12 +759,12 @@ impl Dumped {
         observe::frame_of_task(self.tasks.iter().find(|t| t["id"] == thread)?, index as usize)
     }
 
-    fn answer(&self, command: &str, arguments: &Value) -> Result<Value, String> {
+    fn answer(&self, command: &str, arguments: &Value, fetch_sources: bool) -> Result<Value, String> {
         let task = |id: &Value| self.tasks.iter().find(|t| t["id"] == *id);
         match command {
             "setBreakpoints" => Ok(json!({ "breakpoints": [] })),
             "requests" => Ok(pictured(self.requests.clone())),
-            "source" => Ok(source_text(&self.roots, &self.sources.borrow(), arguments)),
+            "source" => Ok(source_text(&self.roots, &self.sources.borrow(), arguments, fetch_sources)),
             "setExceptionBreakpoints" | "configurationDone" => Ok(json!({})),
             "threads" => {
                 let threads: Vec<Value> = self
@@ -1096,18 +1097,28 @@ fn forward(
 /// name alone, for a name that leads nowhere it may be read
 /// (`debug::source_for_editor`). `dumped` says the frame is a dump's.
 fn source_of(root: &Path, roots: &Roots, sources: &mut Vec<String>, file: &str, dumped: bool) -> Value {
-    let here = crate::debug::source_for_editor(root, file, dumped);
-    let local = here.as_ref().is_none_or(|here| *here == root.join(file));
-    let live = !dumped && !crate::debug::replaying();
-    if local && roots.find(root, file, live) == crate::roots::Found::Elsewhere {
-        let at = sources.iter().position(|known| known == file).unwrap_or_else(|| {
-            sources.push(file.to_string());
-            sources.len() - 1
-        });
-        let origin = if file.starts_with('<') { "of this tondo" } else { "at the commit it was built from" };
-        return json!({ "name": file, "path": file, "sourceReference": at + 1, "origin": origin });
+    use crate::roots::Found;
+    if !dumped {
+        let here = crate::debug::source_for_editor(root, file);
+        // Keep the recording's own copy, and a live program's own paths.
+        if here.as_ref().is_some_and(|p| *p != root.join(file))
+            || roots.find(root, file, !crate::debug::replaying()) != Found::Elsewhere
+        {
+            return editor_source(file, here);
+        }
+    } else {
+        match roots.find(root, file, false) {
+            Found::Lost => return editor_source(file, None),
+            Found::Same(path) | Found::Changed(path) => return editor_source(file, Some(path)),
+            Found::Elsewhere => {}
+        }
     }
-    editor_source(file, here)
+    let at = sources.iter().position(|known| known == file).unwrap_or_else(|| {
+        sources.push(file.to_string());
+        sources.len() - 1
+    });
+    let origin = if file.starts_with('<') { "of this tondo" } else { "at the commit it was built from" };
+    json!({ "name": file, "path": file, "sourceReference": at + 1, "origin": origin })
 }
 
 /// A file for the editor: its name, and where it is when it may be read.
@@ -1120,12 +1131,13 @@ fn editor_source(file: &str, here: Option<PathBuf>) -> Value {
 
 /// The text of a file `source_of` gave a reference to; what cannot come
 /// says where the file is.
-fn source_text(roots: &Roots, sources: &[String], arguments: &Value) -> Value {
+fn source_text(roots: &Roots, sources: &[String], arguments: &Value, fetch_sources: bool) -> Value {
     let reference = arguments["source"]["sourceReference"].as_u64().or(arguments["sourceReference"].as_u64());
     let Some(file) = reference.and_then(|at| sources.get((at as usize).checked_sub(1)?)) else {
         return json!({ "content": "" });
     };
-    let text = roots.fetch(file).and_then(|path| std::fs::read_to_string(&path).map_err(|e| e.to_string()));
+    let text =
+        roots.fetch(file, fetch_sources).and_then(|(_, bytes)| String::from_utf8(bytes).map_err(|e| e.to_string()));
     let content = text.unwrap_or_else(|message| {
         let link = roots.link(file, 1).map_or(String::new(), |link| format!("\n// It is at {link}"));
         format!("// {file} could not come from its repository: {message}{link}\n")
@@ -1548,6 +1560,7 @@ fn handle(
     command: &str,
     arguments: &Value,
     breakpoints: &mut std::collections::HashMap<String, Vec<u64>>,
+    fetch_sources: bool,
 ) -> Result<Value, String> {
     if matches!(command, "disconnect" | "terminate") {
         return Ok(json!({}));
@@ -1597,7 +1610,7 @@ fn handle(
             breakpoints.insert(path, ids);
             Ok(json!({ "breakpoints": set }))
         }
-        "source" => Ok(source_text(&program.roots, &program.sources, arguments)),
+        "source" => Ok(source_text(&program.roots, &program.sources, arguments, fetch_sources)),
         // A task of the program, cancelled from the editor.
         "terminateThreads" => {
             for task in arguments["threadIds"].as_array().into_iter().flatten() {
@@ -1636,7 +1649,7 @@ fn handle(
                         let at = &answer["breakpoint"];
                         ids.push(at["id"].as_u64().unwrap_or(0));
                         let file = at["file"].as_str().unwrap_or_default();
-                        let source = editor_source(file, crate::debug::source_for_editor(&program.root, file, false));
+                        let source = editor_source(file, crate::debug::source_for_editor(&program.root, file));
                         set.push(json!({ "verified": true, "line": at["line"], "source": source }));
                     }
                     Err(message) => set.push(json!({ "verified": false, "message": message })),
@@ -1827,7 +1840,7 @@ fn handle(
                         })
                         .collect();
                     let file = effect["file"].as_str()?;
-                    let path = crate::debug::source_for_editor(&program.root, file, false)
+                    let path = crate::debug::source_for_editor(&program.root, file)
                         .map_or(file.to_string(), |path| path.display().to_string());
                     (!changed.is_empty())
                         .then(|| json!({ "path": path, "line": effect["line"], "text": changed.join(", ") }))
@@ -1893,8 +1906,7 @@ fn handle(
             let stack = program.ask(&format!("stack {task}"))?;
             let place = stack["stack"].get(index as usize).and_then(Value::as_str).unwrap_or_default().to_string();
             let line = place.split_once(" in ").and_then(|(at, _)| at.rsplit_once(':')).and_then(|(file, line)| {
-                let text =
-                    std::fs::read_to_string(crate::debug::source_for_editor(&program.root, file, false)?).ok()?;
+                let text = std::fs::read_to_string(crate::debug::source_for_editor(&program.root, file)?).ok()?;
                 text.lines().nth(line.parse::<usize>().ok()?.checked_sub(1)?).map(String::from)
             });
             program.targets = line.as_deref().map(calls).unwrap_or_default();
@@ -1939,7 +1951,7 @@ fn handle(
                     shown["symbol"] = json!(symbol);
                 }
                 if let Some((file, line)) = &instruction.line {
-                    shown["location"] = editor_source(file, crate::debug::source_for_editor(&root, file, false));
+                    shown["location"] = editor_source(file, crate::debug::source_for_editor(&root, file));
                     shown["line"] = json!(line);
                 }
                 shown
@@ -2425,6 +2437,32 @@ mod tests {
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
 
+    #[test]
+    fn source_references_name_only_files_of_the_build() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let file = "source-not-in-this-build.to";
+        assert!(!root.join(file).exists());
+        let repository = crate::roots::Root {
+            prefix: String::new(),
+            repository: "https://example.invalid/repository".into(),
+            commit: "c".repeat(40),
+            directory: String::new(),
+        };
+        let mut roots = crate::roots::Roots { roots: vec![repository], ..crate::roots::Roots::default() };
+        let mut sources = Vec::new();
+
+        assert!(root.join("Cargo.toml").is_file());
+        assert_eq!(super::source_of(root, &roots, &mut sources, "Cargo.toml", true), json!({ "name": "Cargo.toml" }));
+        let unrecorded = super::source_of(root, &roots, &mut sources, file, true);
+        assert_eq!(unrecorded, json!({ "name": file }));
+        assert!(sources.is_empty());
+
+        roots.files.insert(file.into(), "recorded hash".into());
+        let recorded = super::source_of(root, &roots, &mut sources, file, true);
+        assert_eq!(recorded["sourceReference"], 1);
+        assert_eq!(sources, vec![file.to_string()]);
+    }
+
     /// A debugger shows the report of a panic of a test, whatever it holds, and not the
     /// number and the data that come with it for `tondo test`.
     #[test]
@@ -2592,7 +2630,7 @@ mod tests {
     }
 
     fn request(program: &mut super::Debuggee, command: &str, arguments: Value) -> Result<Value, String> {
-        super::handle(program, command, &arguments, &mut Default::default())
+        super::handle(program, command, &arguments, &mut Default::default(), false)
     }
 
     /// The exact commands, including whether the adapter repeated one.

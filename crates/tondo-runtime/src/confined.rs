@@ -27,6 +27,12 @@ pub struct Root {
     dir: Dir,
 }
 
+impl Borrow<Dir> for Root {
+    fn borrow(&self) -> &Dir {
+        &self.dir
+    }
+}
+
 impl Root {
     /// The directory at `path`, which the program names: links on that path
     /// are followed, as the program chose it.
@@ -45,25 +51,15 @@ impl Root {
         self.open_file(relative, OpenOptions::new().read(true))
     }
 
-    /// The regular file at `relative`, open to read without following a
-    /// link at its final name. Links in the directories before it remain
-    /// confined to this root.
-    pub fn open_regular_nofollow(&self, relative: impl AsRef<Path>) -> io::Result<std::fs::File> {
-        self.open_file_at(relative.as_ref(), OpenOptions::new().read(true), libc::O_NOFOLLOW)
-    }
-
     /// The regular file at `relative`, opened as `options` say: a directory
     /// is `IsADirectory`, and another kind of entry, as a pipe or a device,
     /// `InvalidInput`, found without waiting for a writer or a reader.
-    pub fn open_file(&self, relative: &str, options: &OpenOptions) -> io::Result<std::fs::File> {
-        self.open_file_at(at(relative), options, 0)
-    }
-
-    fn open_file_at(&self, relative: &Path, options: &OpenOptions, flags: i32) -> io::Result<std::fs::File> {
+    pub fn open_file(&self, relative: impl AsRef<Path>, options: &OpenOptions) -> io::Result<std::fs::File> {
+        let relative = at_path(relative.as_ref());
         let mut options = options.clone();
         // A pipe would wait for the other end, and a terminal could become
         // the process's own; on a regular file, `O_NONBLOCK` does nothing.
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | flags);
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
         let file = self.dir.open_with(relative, &options)?.into_std();
         let kind = file.metadata()?.file_type();
         if kind.is_dir() {
@@ -120,31 +116,6 @@ impl Root {
         let (mut file, beside) = self.beside(relative)?;
         io::Write::write_all(&mut file, data)?;
         beside.place(file).map_err(|(error, _)| error)
-    }
-
-    /// Writes the regular file at `relative` atomically, without following
-    /// a link at its final name; one found there before the write is refused.
-    /// The directories before it are reached through this root, and so
-    /// cannot lead outside it.
-    pub fn write_atomically_nofollow(&self, relative: impl AsRef<Path>, data: &[u8]) -> io::Result<()> {
-        let relative = relative.as_ref();
-        let name = relative.file_name().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let parent = match relative.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => self.dir.open_dir(parent)?,
-            _ => self.dir.try_clone()?,
-        };
-        let permissions = match parent.symlink_metadata(name) {
-            Ok(found) if found.file_type().is_symlink() => {
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "it is a link"));
-            }
-            Ok(found) if !found.is_file() => {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "it is not a regular file"));
-            }
-            Ok(found) => Some(found.permissions()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        write_beside(&parent, name, data, permissions)
     }
 
     /// A temporary file to write what the file at `relative` is to have, as
@@ -519,25 +490,6 @@ mod tests {
         }
         seen.none();
         assert_eq!(Outside::take(&layout), before);
-        assert!(confinement::no_temporary_files(&layout.root), "a write left its temporary file");
-    }
-
-    #[test]
-    fn nofollow_control_files_refuse_links_and_write_regular_files() {
-        let layout = laid_out("nofollow-control-files");
-        let target = layout.outside.join("control.txt");
-        let name = layout.root.join("control.txt");
-        std::fs::write(&target, "outside\n").unwrap();
-        std::os::unix::fs::symlink(&target, &name).unwrap();
-        let before = Outside::take(&layout);
-        let root = Root::open(&layout.root).unwrap();
-        assert!(root.open_regular_nofollow("control.txt").is_err());
-        assert!(root.write_atomically_nofollow("control.txt", b"changed\n").is_err());
-        assert_eq!(Outside::take(&layout), before);
-
-        std::fs::remove_file(&name).unwrap();
-        root.write_atomically_nofollow("control.txt", b"inside\n").unwrap();
-        assert_eq!(std::fs::read_to_string(name).unwrap(), "inside\n");
         assert!(confinement::no_temporary_files(&layout.root), "a write left its temporary file");
     }
 

@@ -5121,6 +5121,12 @@ pub fn WebSocket.close(self): Unit ! HttpError
   `socket`, cada petición va por ese socket Unix (14.4.6) en vez de por la red,
   y la URL solo da el path y la cabecera `Host`:
   `http.Client(baseUrl: "http://agent", socket: "/var/run/datadog/apm.socket")`.
+- Una URL absoluta de una petición o de `WebSocket.connect` escribe la
+  autoridad tras `//`. También en una redirección, una autoridad ambigua,
+  un host con escapes de porcentaje o una IPv4 que no esté escrita como
+  cuatro números decimales sin ceros iniciales dan `HttpError.InvalidUrl`
+  antes de conectar a ese destino. Se admiten nombres internacionales,
+  IPv6 entre corchetes y redirecciones relativas sin autoridad.
 - `Client.use` añade un hook que rodea cada petición del cliente, como el
   middleware de un servidor rodea sus rutas: recibe la petición, con su
   método, su URL final, con la base y la query, sus cabeceras, las del cliente
@@ -8269,7 +8275,13 @@ impl serialization.Decode for Error
 - Cargar una librería la abre (19.3), lee su contrato y compara la huella.
   Si difieren, o falta una entrada, es `plugin.Error.Contract`, con los
   nombres de los dos contratos. Su función `@plugin.Export` se llama al leer
-  el contrato, una vez.
+  el contrato, una vez. Si entra en pánico, la entrada de la librería lo
+  detiene con `recover`. En vez de la lista del contrato devuelve el registro
+  MessagePack `{"kind": "NotLoaded", "detail": mensaje}`, con el mensaje del
+  pánico como texto. El cargador copia el mensaje, libera ese registro con
+  `tondo_plugin_free` y devuelve `plugin.Error.NotLoaded(mensaje)`. No libera
+  con esa función la lista del contrato. Una respuesta mal formada sigue
+  dando `plugin.Error.Format`.
 - Un programa habla en tramas por su entrada y su salida estándar: una
   longitud de cuatro bytes, el más significativo primero, y tantos bytes de
   MessagePack. La primera trama del plugin es su contrato, como arriba. Una
@@ -8278,7 +8290,7 @@ impl serialization.Decode for Error
   arriba y el valor del `payload` dentro. Las respuestas pueden llegar en
   cualquier orden; `id` las empareja. Lo que el plugin escribe en su salida de
   errores va donde va la del programa.
-- Un pánico del plugin se detiene en la llamada con `recover` y vuelve como
+- Un pánico en un método se detiene en la llamada con `recover` y vuelve como
   `plugin.Error.Panicked`, en una librería y en un programa. Un programa que
   termina deja cada llamada que espera con `plugin.Error.Closed`.
 - Una tarea que se cancela mientras espera a un plugin deja de esperar. En una

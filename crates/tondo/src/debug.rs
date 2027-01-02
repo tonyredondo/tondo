@@ -325,12 +325,10 @@ pub(crate) fn replaying() -> bool {
 /// Where a tool here finds `file`, as a program's lines name it. A program
 /// that runs here gives its names as they are, as the path a file outside a
 /// project was run by, `/tmp/a.to` or `../x/a.to`, or one through a link:
-/// they are the user's own. A recording, or a dump, `dumped`, may come from
-/// anywhere: a name a build gives (`roots::clean`) is read below `root`, so
-/// that a link that leaves is nothing there, and otherwise a replay has the
-/// recording's copy, read below it, and a dump nothing.
-pub(crate) fn source_for_editor(root: &Path, file: &str, dumped: bool) -> Option<PathBuf> {
-    if !dumped && !replaying() {
+/// they are the user's own. A replay reads below its root or uses the
+/// recording's own copy. Dumps use the build table in `dap::source_of`.
+pub(crate) fn source_for_editor(root: &Path, file: &str) -> Option<PathBuf> {
+    if !replaying() {
         return Some(root.join(file));
     }
     match below(root, file) {
@@ -2510,7 +2508,7 @@ pub(crate) type Asking<'a> = &'a mut dyn FnMut(&str) -> Result<Value, String>;
 fn line_text(root: &Path, at: &str) -> Option<String> {
     let (place, _) = at.split_once(" in ")?;
     let (file, line) = place.rsplit_once(':')?;
-    let text = std::fs::read_to_string(source_for_editor(root, file, false)?).ok()?;
+    let text = std::fs::read_to_string(source_for_editor(root, file)?).ok()?;
     text.lines().nth(line.parse::<usize>().ok()?.checked_sub(1)?).map(String::from)
 }
 
@@ -3087,7 +3085,7 @@ fn source_line(at: &str) -> Option<String> {
     let (place, _) = at.split_once(" in ")?;
     let (file, line) = place.rsplit_once(':')?;
     let line: usize = line.parse().ok()?;
-    let text = std::fs::read_to_string(source_for_editor(Path::new("."), file, false)?).ok()?;
+    let text = std::fs::read_to_string(source_for_editor(Path::new("."), file)?).ok()?;
     let source = text.lines().nth(line.checked_sub(1)?)?;
     Some(format!("{line:>5} | {source}"))
 }

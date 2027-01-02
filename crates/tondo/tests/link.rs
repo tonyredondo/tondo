@@ -191,6 +191,35 @@ fn a_function_of_libgcc_is_told_its_file() {
     assert_eq!(run(&["--link", "libneeds.a", "--link", &libgcc, "app.to"]), ("1\n".into(), String::new()));
 }
 
+/// A shared library with a soname is found at run time only if the
+/// external linker received its directory, including the comma, intact.
+#[test]
+fn a_native_search_path_keeps_its_comma() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("link_comma");
+    std::fs::create_dir_all(dir.join("native,libs")).unwrap();
+    std::fs::write(dir.join("answer.c"), "int answer(void) { return 42; }\n").unwrap();
+    let library = "native,libs/libtondo_answer.so";
+    let made = common::command("cc")
+        .args(["-shared", "-fPIC", "-Wl,-soname,libtondo_answer.so", "answer.c", "-o", library])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let program = "import std.console\nimport std.ffi\n\nextern fn answer(): ffi.CInt\n\n\
+                   fn main() {\n    let value = unsafe { answer() }\n    console.println(\"{value}\")\n}\n";
+    std::fs::write(dir.join("main.to"), program).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "main.to", "--link", library, "--output", "app"])
+        .env("TONDO_CC", "cc")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let ran = common::command(dir.join("app")).env_remove("LD_LIBRARY_PATH").output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(ran.stdout, b"42\n");
+}
+
 /// A C library whose objects each add an entry to a section, as C code
 /// registers what it has, and walks them from `__start_` to `__stop_` of
 /// the section: the linker keeps the entries, though nothing names them,

@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { buildFlags, exec, programFor, settings, via } from './cli';
+import { buildFlags, exec, fetchSources, programFor, settings, via } from './cli';
 import { Compared, Diff, Origin, Flight, RequestRow, Requests, Table, Task, Timeline, comparedMarkdown, diffMarkdown, mermaid, needsLive, requestRow, stepRow, originsMarkdown, recordedRun, shortPlace, tableHtml, timelineHtml, debugFlags } from './report';
 import { debugAdapter, execution } from './process';
 import { tondoTask } from './tasks';
@@ -14,7 +14,7 @@ import { tondoTask } from './tasks';
 export function registerDebugging(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.debug.registerDebugAdapterDescriptorFactory('tondo', {
-      createDebugAdapterDescriptor: () => debugAdapter(['dap', ...via(), ...debugFlags(buildFlags())]),
+      createDebugAdapterDescriptor: () => debugAdapter(['dap', ...fetchSources(), ...via(), ...debugFlags(buildFlags())]),
     }),
     vscode.debug.registerDebugConfigurationProvider('tondo', {
       resolveDebugConfiguration: async (folder, config) => {

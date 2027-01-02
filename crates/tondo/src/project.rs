@@ -2,6 +2,7 @@
 //! belongs to.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A system Tondo builds for (language 6.8).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -204,10 +205,56 @@ pub fn belongs(path: &Path, target: Option<Target>) -> bool {
     }
 }
 
+/// Where a build input came from. A path is enough for a script the
+/// caller named. A package source keeps the directory that listed it,
+/// even if that directory is renamed before the compiler reads the file.
+pub(crate) enum Origin {
+    Direct,
+    Listed(Arc<crate::confined::Root>, PathBuf),
+    Named(crate::deps::PackageFile),
+}
+
+impl Origin {
+    pub(crate) fn bytes(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        match self {
+            Self::Direct => std::fs::read(path),
+            Self::Named(file) => file.read(),
+            Self::Listed(root, name) => {
+                let mut file = root.open_regular_nofollow(name)?;
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut file, &mut bytes)?;
+                Ok(bytes)
+            }
+        }
+    }
+}
+
 pub struct ProjectFile {
     pub path: PathBuf,
+    pub(crate) origin: Origin,
     /// The package name, then the directories below the source root.
     pub module: Vec<String>,
+}
+
+impl ProjectFile {
+    pub fn direct(path: PathBuf, module: Vec<String>) -> Self {
+        Self { path, module, origin: Origin::Direct }
+    }
+
+    fn listed(root: &Arc<crate::confined::Root>, dir: &Path, path: PathBuf, module: Vec<String>) -> Self {
+        let origin = Origin::Listed(root.clone(), path.strip_prefix(dir).unwrap().to_path_buf());
+        Self { path, module, origin }
+    }
+
+    pub fn bytes(&self) -> std::io::Result<Vec<u8>> {
+        self.origin.bytes(&self.path)
+    }
+
+    pub fn text(&self) -> Result<String, String> {
+        self.bytes()
+            .and_then(|bytes| String::from_utf8(bytes).map_err(std::io::Error::other))
+            .map_err(|error| format!("cannot read {}: {error}", self.path.display()))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -245,7 +292,8 @@ fn entry(root: &crate::confined::Root, dir: &Path, name: &str) -> Result<Entry, 
 /// `.proto` file is a module of its own, named by its file. Also returns the
 /// index of the root file: `main.to`, or else the first.
 pub fn sources(dir: &Path, name: &str, target: Option<Target>) -> Result<(Vec<ProjectFile>, usize), String> {
-    let root = crate::confined::Root::open(dir).map_err(|error| format!("cannot read {}: {error}", dir.display()))?;
+    let root =
+        Arc::new(crate::confined::Root::open(dir).map_err(|error| format!("cannot read {}: {error}", dir.display()))?);
     let source = dir.join("src");
     let mut paths = Vec::new();
     let root_dir = if entry(&root, dir, "src")? == Entry::Directory {
@@ -309,7 +357,7 @@ pub fn sources(dir: &Path, name: &str, target: Option<Target>) -> Result<(Vec<Pr
             }
             module.push(stem.to_string());
         }
-        files.push(ProjectFile { path, module });
+        files.push(ProjectFile::listed(&root, dir, path, module));
     }
     let main = root_dir.join("main.to");
     let root = files.iter().position(|f| f.path == main).unwrap_or(0);
@@ -325,7 +373,8 @@ pub fn test_sources(
     name: &str,
     target: Option<Target>,
 ) -> Result<(Vec<ProjectFile>, Vec<ProjectFile>), String> {
-    let root = crate::confined::Root::open(dir).map_err(|error| format!("cannot read {}: {error}", dir.display()))?;
+    let root =
+        Arc::new(crate::confined::Root::open(dir).map_err(|error| format!("cannot read {}: {error}", dir.display()))?);
     let source = dir.join("src");
     let (root_dir, relative, recursive) = if entry(&root, dir, "src")? == Entry::Directory {
         (source, Path::new("src"), true)
@@ -342,7 +391,7 @@ pub fn test_sources(
         let relative = path.parent().and_then(|p| p.strip_prefix(&root_dir).ok()).unwrap_or(Path::new(""));
         let mut module = vec![name.to_string()];
         module.extend(relative.components().map(|c| c.as_os_str().to_string_lossy().into_owned()));
-        companions.push(ProjectFile { path, module });
+        companions.push(ProjectFile::listed(&root, dir, path, module));
     }
     let tests = dir.join("tests");
     let mut paths = Vec::new();
@@ -367,7 +416,7 @@ pub fn test_sources(
             }
             module.push(part.to_string());
         }
-        roots.push(ProjectFile { path, module });
+        roots.push(ProjectFile::listed(&root, dir, path, module));
     }
     Ok((companions, roots))
 }
@@ -398,7 +447,8 @@ fn walk_below(
     files: Files,
     out: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
-    let names = root.names(relative).map_err(|error| format!("cannot read {}: {error}", dir.join(relative).display()))?;
+    let names =
+        root.names(relative).map_err(|error| format!("cannot read {}: {error}", dir.join(relative).display()))?;
     for name in names {
         let at = relative.join(&name);
         let path = dir.join(&at);
@@ -481,6 +531,14 @@ mod tests {
         std::fs::write(outside.join("src/main.to"), "outside source").unwrap();
         std::fs::write(outside.join("tests/main.to"), "outside test").unwrap();
 
+        std::fs::create_dir(project.join("shared")).unwrap();
+        for name in ["src", "tests"] {
+            std::os::unix::fs::symlink("shared", project.join(name)).unwrap();
+            let error = test_sources(&project, "inside", None).err().unwrap();
+            assert!(error.contains(name) && error.contains("it is a link"), "{error}");
+            std::fs::remove_file(project.join(name)).unwrap();
+        }
+
         std::os::unix::fs::symlink(outside.join("src"), project.join("src")).unwrap();
         let error = sources(&project, "inside", None).err().unwrap();
         assert!(error.contains("src") && error.contains("it is a link"), "{error}");
@@ -488,6 +546,7 @@ mod tests {
         std::fs::remove_file(project.join("src")).unwrap();
         std::fs::create_dir(project.join("src")).unwrap();
         std::fs::write(project.join("src/main.to"), "fn main() {}\n").unwrap();
+        std::os::unix::fs::symlink("main.to", project.join("src/alias.to")).unwrap();
         let (files, _) = sources(&project, "inside", None).unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].path, project.join("src/main.to"));

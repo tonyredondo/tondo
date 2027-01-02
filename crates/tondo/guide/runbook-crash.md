@@ -3,6 +3,11 @@
 A program ended with a panic or a crash, here or somewhere else. The goal is
 the line that failed and the values that made it fail, before changing code.
 
+If the stack ends in `tondo_plugin_contract`, rebuild the plugin library
+with the current `tondo build --library`. The library catches a panic in
+`@plugin.Export` and the current loader reports its message as
+`plugin.Error.NotLoaded`. Check the initialization in that function.
+
 ## With the program at hand
 
 ```tondo file=orders.to

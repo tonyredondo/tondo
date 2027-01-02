@@ -599,6 +599,67 @@ pub(crate) struct Answer {
     pub(crate) body: Received,
 }
 
+/// Parses a request's absolute URL without letting its host acquire another
+/// meaning. `std.url` keeps RFC 3986 host spelling, while `url` implements the
+/// WHATWG rules that turn decimal, hexadecimal, octal and shortened numbers
+/// into IPv4 addresses and percent-decode names. Reject those spellings so a
+/// program cannot inspect one special-host spelling while this client connects
+/// to another.
+pub(crate) fn parse_url(text: &str) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(text).map_err(|error| error.to_string())?;
+    unambiguous_host(text, &parsed, true)?;
+    Ok(parsed)
+}
+
+/// Resolves a redirect under the same host rule as an initial request.
+fn join_url(base: &url::Url, reference: &str) -> Result<url::Url, String> {
+    let parsed = base.join(reference).map_err(|error| error.to_string())?;
+    unambiguous_host(reference, &parsed, false)?;
+    Ok(parsed)
+}
+
+/// Check the spelling before URL normalization. Relative redirects can
+/// inherit their host. A URL that supplies one must write it after "//".
+fn unambiguous_host(text: &str, parsed: &url::Url, absolute: bool) -> Result<(), String> {
+    // For these schemes the parser serializes a nonempty host in its
+    // canonical form. An exact match leaves no spelling to check.
+    if text == parsed.as_str() && matches!(parsed.scheme(), "http" | "https" | "ws" | "wss") {
+        return Ok(());
+    }
+    let text = text.trim_matches(|c: char| c.is_ascii_control() || c == ' ');
+    let (rest, absolute) = match text.split_once(':') {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case(parsed.scheme()) => (rest, true),
+        _ => (text, absolute),
+    };
+    // URL parsing removes tabs and line breaks and treats backslashes
+    // as slashes. Neither may change where the authority starts or ends.
+    if text.contains(['\t', '\r', '\n']) || rest.starts_with('\\') || rest.starts_with("/\\") {
+        return Err("write the URL authority after `//` without backslashes or control characters".into());
+    }
+    let Some(rest) = rest.strip_prefix("//") else {
+        return if absolute {
+            Err("an absolute URL with a host writes its authority after `//`".into())
+        } else {
+            Ok(())
+        };
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('\\') {
+        return Err("write a non-empty URL authority without backslashes".into());
+    }
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    if host_port.contains('%') {
+        return Err("ambiguous host, write the host without percent escapes".into());
+    }
+    if let Some(url::Host::Ipv4(address)) = parsed.host() {
+        let spelling = host_port.split(':').next().unwrap_or_default();
+        if Some(spelling) != parsed.host_str() {
+            return Err(format!("ambiguous host, write the address as `{address}`"));
+        }
+    }
+    Ok(())
+}
+
 /// The statuses that redirect, and whether the next request keeps the
 /// method and the body: 307 and 308 do; 301, 302 and 303 make it a GET,
 /// as browsers and reqwest do, but for a HEAD.
@@ -648,7 +709,7 @@ impl Client {
                 return Err(failed("protocol", format!("{url}: more than {} redirects", self.redirects)));
             }
             hops += 1;
-            let next = url.join(location).map_err(|error| failed("url", format!("{location}: {error}")))?;
+            let next = join_url(&url, location).map_err(|error| failed("url", format!("{location}: {error}")))?;
             // What tells the server who asks goes only to the same origin.
             if next.origin() != url.origin() {
                 headers.retain(|(name, _)| {
@@ -1198,6 +1259,76 @@ fn boundary() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every alternate spelling that WHATWG turns into an address or another
+    /// name is refused, both when first requested and when supplied by a
+    /// redirect.
+    #[test]
+    fn ambiguous_hosts_are_not_request_targets() {
+        for text in [
+            "http://2852039166/",
+            "http://0xa9fea9fe/",
+            "http://0251.0376.0251.0376/",
+            "http://169.254.43518/",
+            "http://%31%36%39.%32%35%34.%31%36%39.%32%35%34/",
+            "http://%6cocalhost/",
+            "ws://127.1:8080/chat",
+            "wss://%65xample.com/chat",
+            "http://127.0.0.1./",
+        ] {
+            let error = parse_url(text).expect_err("an ambiguous host");
+            assert!(error.contains("ambiguous host"), "{text}: {error}");
+        }
+        for text in ["http:2852039166", "http:///2852039166"] {
+            let error = parse_url(text).expect_err("a host without an explicit authority");
+            assert!(error.contains("authority"), "{text}: {error}");
+        }
+
+        let base = parse_url("https://example.com/start").expect("an ordinary URL");
+        for location in ["//2852039166/next", "http://0xa9fea9fe/next", "//%6cocalhost/next"] {
+            let error = join_url(&base, location).expect_err("an ambiguous redirect host");
+            assert!(error.contains("ambiguous host"), "{location}: {error}");
+        }
+        assert_eq!(join_url(&base, "///example.com"), Err(url::ParseError::EmptyHost.to_string()));
+        for location in
+            [r"\\example.com/next", r"/\example.com", r"//example.com\path", "//exam\tple.com", "https:next"]
+        {
+            let error = join_url(&base, location).expect_err("a redirect without an explicit authority");
+            assert!(error.contains("authority"), "{location}: {error}");
+        }
+    }
+
+    /// Canonical addresses, ordinary and international names, credentials,
+    /// ports and relative redirects keep their existing URL behavior.
+    #[test]
+    fn unambiguous_urls_keep_working() {
+        for text in [
+            "http://169.254.169.254/",
+            "https://example.com:8443/path?q=one",
+            "https://EXAMPLE.com/",
+            "https://b\u{fc}cher.example/",
+            "https://ada%20lovelace:secret@example.com/a%20b?q=%31",
+            "http://[::1]:8080/",
+            "ws://[::1]:8080/socket",
+            "wss://bücher.example/socket",
+            "http://127.0.0.1:8080/a%20b",
+        ] {
+            parse_url(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+        }
+
+        let base = parse_url("https://example.com/a/b").expect("an ordinary URL");
+        for reference in ["?page=2", "#top", "/a:b", "/%31", "../a%20b", "//[::1]:8080/a"] {
+            assert_eq!(join_url(&base, reference), Ok(base.join(reference).unwrap()));
+        }
+        assert_eq!(
+            join_url(&base, "../next?q=one").expect("a relative redirect").as_str(),
+            "https://example.com/next?q=one"
+        );
+        assert_eq!(
+            join_url(&base, "//cdn.example.com/file").expect("a named redirect").host_str(),
+            Some("cdn.example.com")
+        );
+    }
 
     /// A request that stays in the channel of a connection that has ended,
     /// which here only its sender keeps, is answered: the request lets go of

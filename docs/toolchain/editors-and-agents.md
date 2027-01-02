@@ -128,6 +128,17 @@ does`, and attaching to one that stays silent says `the program does not
 answer the debugger`. Starting a program may take up to a minute on a busy
 machine; the editor can leave meanwhile, and the program then ends with it.
 
+A dump frame shows only a name if the build did not list the local file.
+The debugger opens local files and verified cached copies by default.
+For a trusted build, start the adapter with `tondo dap --fetch-sources` or
+enable `tondo.fetchSources` in your user settings. Git may use your credentials
+with repositories the build names. To fetch just one file, run
+`tondo source src/main.to --from app.dump --fetch-sources` instead. Turn
+the setting off before opening an unfamiliar build. A cached or downloaded
+file must match the build's hash, even at the recorded commit. If the build
+names no repository for a local file, `tondo source` can still show the
+local copy and tell you whether it changed.
+
 ## Coding agents
 
 Tondo was designed with models among its authors, and that shows in the
@@ -160,6 +171,12 @@ runs it so:
 ```json
 { "mcpServers": { "tondo": { "command": "tondo", "args": ["mcp"] } } }
 ```
+
+By default, the `source` tool can read local files and verified cached
+copies. For a session with trusted builds, start `tondo mcp --fetch-sources`
+and set `fetch_sources` to `true` on the individual call. Git may then use
+your credentials with the repository named by the build. Restart without
+the flag to withdraw permission. The registration above grants none.
 
 Each tool's result comes as text for the model and as data, the JSON of
 the matching command. Paths are relative to the server's directory, and

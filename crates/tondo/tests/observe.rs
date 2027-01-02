@@ -9670,11 +9670,23 @@ fn a_recorded_run_that_a_signal_ends_replays_to_that_end() {
         let used = imports.iter().filter(|(of, _)| source.contains(of)).map(|(_, module)| format!("import {module}\n"));
         let source =
             source.replace("import std.console\n", &format!("import std.console\n{}", used.collect::<String>()));
-        let (tondo, mut errors, program) = recording_ready(&dir, name, &source, "off");
+        let path = format!("{name}.to");
+        std::fs::write(dir.join(&path), source).unwrap();
+        let notes = dir.join(format!("{name}.notes"));
+        std::fs::create_dir(&notes).unwrap();
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        command.env("TONDO_RT_STALLS_NOTE", &notes);
+        let (mut tondo, mut errors, program) = start_recording(command, &dir, name, &path, "off", Stdio::piped());
+        // wait_with_output closes the child's input. Keep it open so that
+        // EOF cannot finish the read before the signal ends the program.
+        let _input = tondo.stdin.take().unwrap();
         let (signal, status) = if *signals == 2 { (libc::SIGINT, 130) } else { (libc::SIGTERM, 143) };
-        match signals {
-            2 => interrupts_twice(program),
-            _ => assert_eq!(unsafe { libc::kill(program, signal) }, 0),
+        assert_eq!(unsafe { libc::kill(program, signal) }, 0);
+        if *signals == 2 {
+            common::until("the first signal kept", || notes.join("kept").exists().then_some(()));
+            // Time is what is under test: two that come together are one.
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(unsafe { libc::kill(program, signal) }, 0);
         }
         let ran = common::ended(tondo.take(), &format!("tondo run --record of {name}"));
         let mut told = String::new();
@@ -18093,10 +18105,10 @@ fn a_build_says_where_its_files_came_from_and_brings_them_back() {
     // A failure says the commit it was first seen at.
     let grouped = tondo_in(&["dump", "group", dir.join("dumps").to_str().unwrap(), "--json"]);
     let grouped: Value = serde_json::from_slice(&grouped.stdout).unwrap();
-    let commit = grouped["groups"][0]["first_commit"].as_str().unwrap();
-    assert_eq!(commit.len(), 40, "{grouped}");
+    let first = grouped["groups"][0]["first_commit"].as_str().unwrap();
+    assert_eq!(first.len(), 40, "{grouped}");
     // It came with that commit, so nothing is new after it.
-    let newer = tondo_in(&["dump", "group", dir.join("dumps").to_str().unwrap(), "--since", commit, "--json"]);
+    let newer = tondo_in(&["dump", "group", dir.join("dumps").to_str().unwrap(), "--since", first, "--json"]);
     let newer: Value = serde_json::from_slice(&newer.stdout).unwrap();
     assert_eq!(newer["groups"], json!([]), "{newer}");
     // A file that changed since comes as it was, from its repository, and
@@ -18105,8 +18117,54 @@ fn a_build_says_where_its_files_came_from_and_brings_them_back() {
     std::fs::write(app.join("src/main.to"), format!("// changed\n{main}")).unwrap();
     let cache_of_builds = cache.join("tondo/deps");
     let _ = std::fs::remove_dir_all(&cache_of_builds);
+    let recording = dir.join("recording");
+    std::fs::create_dir(&recording).unwrap();
+    std::fs::copy(app.join("api"), recording.join("program")).unwrap();
+    // Only the person starting MCP can allow Git. A request still has
+    // to ask for it, and later requests can use the verified copy offline.
+    let mcp_cache = dir.join("mcp-cache");
+    let source = |allow: bool, fetch: bool| {
+        let mut command = common::command(tondo_bin);
+        command.arg("mcp").current_dir(&app).env("XDG_CACHE_HOME", &mcp_cache);
+        if allow {
+            command.arg("--fetch-sources");
+        }
+        let mut server = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let args = json!({"file": "src/main.to", "from": dump, "fetch_sources": fetch});
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "source", "arguments": args}});
+        writeln!(server.stdin.take().unwrap(), "{request}").unwrap();
+        let reply = common::ended(server, "MCP source");
+        assert!(reply.status.success(), "{reply:?}");
+        let message: Value = serde_json::from_slice(&reply.stdout).unwrap();
+        let result = &message["result"];
+        let text = result["content"][0]["text"].as_str().unwrap();
+        (result["isError"].as_bool().unwrap(), text.to_string())
+    };
+    for (allow, fetch) in [(false, false), (false, true), (true, false)] {
+        let (error, text) = source(allow, fetch);
+        assert!(error && text.contains("--fetch-sources"), "{allow}, {fetch}: {text}");
+        assert!(!mcp_cache.join("tondo/git").exists());
+    }
+    for (allow, fetch) in [(true, true), (false, false)] {
+        let (error, text) = source(allow, fetch);
+        assert!(!error, "{allow}, {fetch}: {text}");
+        let found: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(found["state"], "fetched", "{found}");
+        assert_eq!(std::fs::read_to_string(found["path"].as_str().unwrap()).unwrap(), main);
+    }
+
     for (file, text) in [("src/main.to", main), ("greet/src/greet.to", library)] {
-        let found = tondo_in(&["source", file, "--from", dump, "--json"]);
+        // The build names a working Git repository. It cannot grant access
+        // to it, whether the table came from a dump, a recording or a binary.
+        for from in [dump, "api", recording.to_str().unwrap()] {
+            let denied = tondo_in(&["source", file, "--from", from]);
+            assert!(
+                !denied.status.success() && String::from_utf8_lossy(&denied.stderr).contains("--fetch-sources"),
+                "{denied:?}"
+            );
+        }
+        let found = tondo_in(&["source", file, "--from", dump, "--fetch-sources", "--json"]);
         assert!(found.status.success(), "{}", String::from_utf8_lossy(&found.stderr));
         let found: Value = serde_json::from_slice(&found.stdout).unwrap();
         assert_eq!(found["state"], "fetched", "{found}");
@@ -18122,28 +18180,38 @@ fn a_build_says_where_its_files_came_from_and_brings_them_back() {
     let bytes = std::fs::read(app.join("quiet")).unwrap();
     assert!(!bytes.windows(7).any(|window| window == b"app.git"));
 
-    // The editor opens what is not here as if it were, in a dump.
-    let mut adapter = Adapter::start_in(&cache);
-    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
-    adapter.ask("launch", json!({ "dump": dump, "cwd": app }));
-    adapter.until("initialized");
-    adapter.ask("configurationDone", json!({}));
-    let stopped = adapter.until("stopped");
-    let trace = adapter.ask("stackTrace", json!({ "threadId": stopped["threadId"] }));
-    let frames = trace["stackFrames"].as_array().unwrap();
-    let hello = frames.iter().find(|f| f["source"]["name"] == "greet/src/greet.to");
-    let source = &hello.unwrap_or_else(|| panic!("{trace}"))["source"];
-    let reference = source["sourceReference"].as_u64().unwrap_or_else(|| panic!("{trace}"));
-    let opened = adapter.ask("source", json!({ "source": source, "sourceReference": reference }));
-    assert_eq!(opened["content"], library, "{opened}");
-    // The standard library's come with `tondo`.
-    let standard = frames.iter().find(|f| f["source"]["name"].as_str().is_some_and(|n| n.starts_with("<std>/")));
-    if let Some(frame) = standard {
-        let source = &frame["source"];
-        let opened = adapter.ask("source", json!({ "source": source, "sourceReference": source["sourceReference"] }));
-        assert!(opened["content"].as_str().unwrap().contains("fn "), "{opened}");
+    // A launch request cannot enable Git. Only the adapter's own option
+    // can, and a later session needs no permission for the verified copy.
+    let cold = dir.join("editor-cache");
+    for (args, allowed) in [(&[][..], false), (&["--fetch-sources"][..], true), (&[][..], true)] {
+        let mut adapter = Adapter::taking(args, &[("XDG_CACHE_HOME", cold.as_os_str())]);
+        adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+        adapter.ask("launch", json!({ "dump": dump, "cwd": app, "fetchSources": true }));
+        adapter.until("initialized");
+        adapter.ask("configurationDone", json!({}));
+        let stopped = adapter.until("stopped");
+        let trace = adapter.ask("stackTrace", json!({ "threadId": stopped["threadId"] }));
+        let frames = trace["stackFrames"].as_array().unwrap();
+        let hello = frames.iter().find(|f| f["source"]["name"] == "greet/src/greet.to");
+        let source = &hello.unwrap_or_else(|| panic!("{trace}"))["source"];
+        let reference = source["sourceReference"].as_u64().unwrap_or_else(|| panic!("{trace}"));
+        let opened = adapter.ask("source", json!({ "source": source, "sourceReference": reference }));
+        if allowed {
+            assert_eq!(opened["content"], library, "{opened}");
+        } else {
+            assert!(opened["content"].as_str().unwrap().contains("--fetch-sources"), "{opened}");
+            assert!(!cold.join("tondo/git").exists());
+        }
+        // The standard library's come with `tondo`.
+        let standard = frames.iter().find(|f| f["source"]["name"].as_str().is_some_and(|n| n.starts_with("<std>/")));
+        if let Some(frame) = standard {
+            let source = &frame["source"];
+            let opened =
+                adapter.ask("source", json!({ "source": source, "sourceReference": source["sourceReference"] }));
+            assert!(opened["content"].as_str().unwrap().contains("fn "), "{opened}");
+        }
+        adapter.stop();
     }
-    adapter.stop();
 
     // And a breakpoint stops in it, in a program that runs.
     std::fs::write(app.join("src/main.to"), main).unwrap();
@@ -18160,7 +18228,7 @@ fn a_build_says_where_its_files_came_from_and_brings_them_back() {
     assert_eq!(trace["stackFrames"][0]["source"]["name"], "greet/src/greet.to", "{trace}");
     adapter.stop();
 
-    named_from_anywhere(&dir, Path::new(dump), &app, &cache, commit);
+    named_from_anywhere(&dir, Path::new(dump), &app, &cache, &commit);
 }
 
 /// What a dump's table and frames name, as one from anywhere may, reaches
@@ -18226,7 +18294,30 @@ fn named_from_anywhere(dir: &Path, dump: &Path, app: &Path, cache: &Path, commit
         let found: Value = serde_json::from_slice(&found.stdout).unwrap();
         std::path::PathBuf::from(found["path"].as_str().unwrap())
     };
-    let kept = fetched("greet/src/greet.to");
+    let name = "greet/src/greet.to";
+    let kept = fetched(name);
+    // A cached copy must match the build just as the first fetch must.
+    let mismatch = |name: &str| {
+        let found = tondo_in(&["source", name, "--from", dump.to_str().unwrap()]);
+        let message = String::from_utf8_lossy(&found.stderr);
+        assert!(!found.status.success() && message.contains("does not match"), "{name}: {found:?}");
+    };
+    let original_bytes = std::fs::read(&kept).unwrap();
+    std::fs::write(&kept, "// stale copy\n").unwrap();
+    mismatch(name);
+    std::fs::remove_file(&kept).unwrap();
+    let stale = checkout.join("src/greet.to");
+    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    std::fs::write(&stale, "// stale checkout\n").unwrap();
+    mismatch(name);
+    assert!(!kept.exists());
+    std::fs::write(&stale, original_bytes).unwrap();
+    assert_eq!(fetched(name), kept);
+    // A standard library source has the contents of this toolchain.
+    let standard = "<std>/http/server.to";
+    let embedded = fetched(standard);
+    std::fs::write(&embedded, "// stale copy\n").unwrap();
+    mismatch(standard);
     let sources = cache.join("tondo/sources");
     let key = kept.parent().unwrap();
     assert_eq!((key.parent(), kept.file_name()), (Some(sources.as_path()), Some("greet.to".as_ref())), "{kept:?}");
@@ -18238,7 +18329,9 @@ fn named_from_anywhere(dir: &Path, dump: &Path, app: &Path, cache: &Path, commit
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&sources).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(Outside::take(&layout), before, "the cache wrote through its link");
-    // In the editor, a frame with such a name is its name alone.
+    // Even an existing local file needs an entry in the build's table.
+    assert!(app.join("src/main.to").is_file());
+    frames.push("src/main.to");
     let dumped = crafted("frames", &program, &frames);
     let mut adapter = Adapter::start_in(cache);
     adapter.ask("initialize", json!({ "adapterID": "tondo" }));
@@ -18339,6 +18432,58 @@ fn a_linked_source_directory_is_refused_without_reading_it() {
     assert!(!checked.status.success(), "{error}");
     assert!(error.contains("src") && error.contains("it is a link"), "{error}");
     assert!(!error.contains(secret), "{error}");
+}
+
+#[test]
+fn a_dump_cannot_follow_a_source_directory_linked_after_the_build() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("linked-after-build");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (project, shared) = (dir.join("linked"), dir.join("shared"));
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("tondo.toml"), "[package]\nname = \"linked\"\n").unwrap();
+    std::fs::write(project.join("src/main.to"), "fn main() {\n    panic(\"boom\")\n}\n").unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", ".", "--output", "panics"]).current_dir(&project).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    common::command(project.join("panics")).env("TONDO_DUMP", dir.join("dumps")).output().unwrap();
+    let dump = std::fs::read_dir(dir.join("dumps")).unwrap().next().unwrap().unwrap().path();
+    // A valid build can later find its source directory replaced by a link.
+    // Even identical bytes do not let an external dump cross that boundary.
+    std::fs::rename(project.join("src"), shared.join("src")).unwrap();
+    std::os::unix::fs::symlink("../shared/src", project.join("src")).unwrap();
+    // Without the file, a dump's frame is shown by its name, and by a
+    // reference to the commit it was built from when its table names a
+    // repository, as a checkout of this one does.
+    let table: Value = serde_json::from_slice(&std::fs::read(&dump).unwrap()).unwrap();
+    let repository = table["sources"].as_str().unwrap().lines().any(|line| {
+        let fields: Vec<&str> = line.split('\t').collect();
+        fields[0] == "R" && fields.get(2).is_some_and(|repository| !repository.is_empty())
+    });
+    let elsewhere = match repository {
+        true => json!({
+            "name": "src/main.to",
+            "path": "src/main.to",
+            "sourceReference": 1,
+            "origin": "at the commit it was built from",
+        }),
+        false => json!({ "name": "src/main.to" }),
+    };
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("launch", json!({ "dump": dump, "cwd": project }));
+    adapter.ask("setExceptionBreakpoints", json!({ "filters": ["panic"] }));
+    adapter.ask("configurationDone", json!({}));
+    let stopped = adapter.until("stopped");
+    let trace = adapter.ask("stackTrace", json!({ "threadId": stopped["threadId"] }));
+    let frames = trace["stackFrames"].as_array().unwrap();
+    let main = frames.iter().find(|frame| frame["name"] == "main").unwrap_or_else(|| panic!("{trace}"));
+    adapter.stop();
+    assert_eq!(main["source"], elsewhere);
 }
 
 #[test]

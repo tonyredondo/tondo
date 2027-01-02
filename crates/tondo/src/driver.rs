@@ -942,7 +942,7 @@ pub fn checked_targets(path: &Path) -> Result<Vec<(project::Target, Vec<project:
             by_arch |= archs.is_some();
             // A module of the standard library of some targets, as
             // `std.os.linux`, makes the targets differ too.
-            let text = std::fs::read_to_string(&file.path).unwrap_or_default();
+            let text = file.text().unwrap_or_default();
             let imported =
                 text.lines().filter_map(|line| line.trim().strip_prefix("import std.")?.split_whitespace().next());
             if let Some((systems, archs)) =
@@ -1244,7 +1244,7 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
                 files.into_iter().partition(|f| f.path.extension().is_some_and(|e| e == "proto"));
             let root_file = files.iter().position(|f| Some(&f.path) == root_path.as_ref()).unwrap_or(0);
             let first = sources.len();
-            let parsed_files = parse_files(files.iter().map(|f| f.path.as_path()), &mut sources, &mut diags)?;
+            let parsed_files = parse_files(files.iter(), &mut sources, &mut diags)?;
             for (index, (file, parsed)) in files.iter().zip(parsed_files).enumerate() {
                 // A dependency's files are shown under its package name.
                 let relative = file.path.strip_prefix(&package.dir).unwrap_or(&file.path);
@@ -1283,7 +1283,7 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
                     if package.dir.join("src").is_dir() { package.dir.join("src") } else { package.dir.clone() };
                 let mut read = Vec::new();
                 for file in &protos {
-                    let Some(id) = load(&file.path, &mut sources, &mut diags)? else { continue };
+                    let Some(id) = load(file, &mut sources, &mut diags)? else { continue };
                     let relative = file.path.strip_prefix(&package.dir).unwrap_or(&file.path);
                     sources.set_identity(id, relative.display().to_string(), file.module.join("."));
                     if package_index > 0 {
@@ -1319,7 +1319,7 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
             // tested one.
             let (companions, roots) = project::test_sources(&packages[0].dir, &tested, Some(target))?;
             let first = sources.len();
-            let parsed_files = parse_files(companions.iter().map(|f| f.path.as_path()), &mut sources, &mut diags)?;
+            let parsed_files = parse_files(companions.iter(), &mut sources, &mut diags)?;
             for (index, (file, parsed)) in companions.into_iter().zip(parsed_files).enumerate() {
                 let relative = file.path.strip_prefix(&packages[0].dir).unwrap_or(&file.path);
                 sources.set_identity(first + index, relative.display().to_string(), file.module.join("."));
@@ -1336,7 +1336,7 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
             }
             let package = packages.len();
             let first = sources.len();
-            let parsed_files = parse_files(roots.iter().map(|f| f.path.as_path()), &mut sources, &mut diags)?;
+            let parsed_files = parse_files(roots.iter(), &mut sources, &mut diags)?;
             for (index, (file, parsed)) in roots.into_iter().zip(parsed_files).enumerate() {
                 let relative = file.path.strip_prefix(&packages[0].dir).unwrap_or(&file.path);
                 sources.set_identity(first + index, relative.display().to_string(), file.module.join("."));
@@ -1401,26 +1401,27 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
         module.test_package = tests.then_some(tested);
         module
     } else {
-        let module = match parse(path, &mut sources, &mut diags)? {
-            Some(module) => module,
-            None => {
-                let index = None;
-                return Ok(Analysis {
-                    sources,
-                    diags,
-                    program: None,
-                    source_id,
-                    libraries,
-                    meta,
-                    expansions,
-                    index,
-                    project: Some(project.clone()),
-                    cpu: cpu.clone(),
-                    logpoints,
-                    regions,
-                });
-            }
-        };
+        let module =
+            match parse(&project::ProjectFile::direct(path.to_path_buf(), Vec::new()), &mut sources, &mut diags)? {
+                Some(module) => module,
+                None => {
+                    let index = None;
+                    return Ok(Analysis {
+                        sources,
+                        diags,
+                        program: None,
+                        source_id,
+                        libraries,
+                        meta,
+                        expansions,
+                        index,
+                        project: Some(project.clone()),
+                        cpu: cpu.clone(),
+                        logpoints,
+                        regions,
+                    });
+                }
+            };
         drop(parsing);
         if stdlib::needed(&module) {
             // The file links with the standard modules it imports.
@@ -1606,7 +1607,7 @@ fn declared_elsewhere(package: &deps::Package, target: project::Target) -> Vec<a
             continue;
         };
         let (mut sources, mut diags) = (SourceMap::default(), Diagnostics::default());
-        let Ok(Some(module)) = parse(&file.path, &mut sources, &mut diags) else { continue };
+        let Ok(Some(module)) = parse(&file, &mut sources, &mut diags) else { continue };
         let source = sources.file(0);
         let head = |span: Span, end: Option<Span>| {
             let end = end.map_or(span.end, |end| end.start);
@@ -1636,8 +1637,12 @@ fn declared_elsewhere(package: &deps::Package, target: project::Target) -> Vec<a
     found
 }
 
-fn parse(path: &Path, sources: &mut SourceMap, diags: &mut Diagnostics) -> Result<Option<ast::Module>, String> {
-    let parsed = parse_files(std::iter::once(path), sources, diags)?;
+fn parse(
+    file: &project::ProjectFile,
+    sources: &mut SourceMap,
+    diags: &mut Diagnostics,
+) -> Result<Option<ast::Module>, String> {
+    let parsed = parse_files(std::iter::once(file), sources, diags)?;
     Ok(parsed.into_iter().next().flatten())
 }
 
@@ -1645,13 +1650,13 @@ fn parse(path: &Path, sources: &mut SourceMap, diags: &mut Diagnostics) -> Resul
 /// core: each one's module, or none when it is not valid UTF-8 or starts
 /// with a byte order mark.
 fn parse_files<'p>(
-    paths: impl Iterator<Item = &'p Path>,
+    files: impl Iterator<Item = &'p project::ProjectFile>,
     sources: &mut SourceMap,
     diags: &mut Diagnostics,
 ) -> Result<Vec<Option<ast::Module>>, String> {
     let mut loaded = Vec::new();
-    for path in paths {
-        loaded.push(load(path, sources, diags)?);
+    for file in files {
+        loaded.push(load(file, sources, diags)?);
     }
     let parsed = crate::parallel::map(&loaded, 1, |file| {
         let mut found = Diagnostics::default();
@@ -1684,7 +1689,7 @@ pub fn proto_tondo(path: &Path) -> Option<String> {
     let (mut sources, mut diags) = (SourceMap::default(), Diagnostics::default());
     let mut read = Vec::new();
     for file in protos {
-        let Ok(Some(id)) = load(&file.path, &mut sources, &mut diags) else { continue };
+        let Ok(Some(id)) = load(file, &mut sources, &mut diags) else { continue };
         let relative = file.path.strip_prefix(&package.dir).unwrap_or(&file.path);
         sources.set_identity(id, relative.display().to_string(), file.module.join("."));
         let from_root = file.path.strip_prefix(&source_root).unwrap_or(&file.path);
@@ -1696,7 +1701,12 @@ pub fn proto_tondo(path: &Path) -> Option<String> {
     made.map(|(_, text)| text.replace("impl __prelude.Display for ", "impl Display for "))
 }
 
-fn load(path: &Path, sources: &mut SourceMap, diags: &mut Diagnostics) -> Result<Option<usize>, String> {
+fn load(
+    file: &project::ProjectFile,
+    sources: &mut SourceMap,
+    diags: &mut Diagnostics,
+) -> Result<Option<usize>, String> {
+    let path = &file.path;
     let open = OPEN.with(|o| {
         let open = o.borrow();
         if open.is_empty() {
@@ -1706,7 +1716,7 @@ fn load(path: &Path, sources: &mut SourceMap, diags: &mut Diagnostics) -> Result
     });
     let bytes = match open {
         Some(text) => text.into_bytes(),
-        None => std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?,
+        None => file.bytes().map_err(|e| format!("cannot read {}: {e}", path.display()))?,
     };
     let text = match String::from_utf8(bytes) {
         Ok(text) => text,
@@ -1735,25 +1745,26 @@ fn load(path: &Path, sources: &mut SourceMap, diags: &mut Diagnostics) -> Result
 /// package's manifest names, the package it is read below.
 pub struct Input {
     pub path: PathBuf,
-    below: Option<deps::PackageFile>,
+    origin: project::Origin,
 }
 
 impl Input {
     fn at(path: PathBuf) -> Input {
-        Input { path, below: None }
+        Input { path, origin: project::Origin::Direct }
     }
 
     fn of(file: deps::PackageFile) -> Input {
-        Input { path: file.path(), below: Some(file) }
+        Input { path: file.path(), origin: project::Origin::Named(file) }
+    }
+
+    fn listed(file: project::ProjectFile) -> Self {
+        Self { path: file.path, origin: file.origin }
     }
 
     /// Its bytes, as the build reads them: a package's file below the
     /// package, never through a link out of it.
     pub fn bytes(&self) -> std::io::Result<Vec<u8>> {
-        match &self.below {
-            Some(file) => file.read(),
-            None => std::fs::read(&self.path),
-        }
+        self.origin.bytes(&self.path)
     }
 }
 
@@ -1794,10 +1805,12 @@ fn sources(path: &Path) -> Result<Vec<Input>, String> {
     let mut inputs = Vec::new();
     for package in deps::resolve(path, None)? {
         let (files, _) = package.sources(None)?;
-        inputs.extend(files.into_iter().map(|f| Input::at(f.path)));
+        inputs.extend(files.into_iter().map(Input::listed));
         let manifest = package.dir.join("tondo.toml");
         if package.script.is_none() && manifest.is_file() {
-            inputs.push(Input::at(manifest));
+            let root = crate::confined::Root::open(&package.dir)
+                .map_err(|e| format!("cannot read {}: {e}", package.dir.display()))?;
+            inputs.push(Input { path: manifest, origin: project::Origin::Listed(root.into(), "tondo.toml".into()) });
         }
         inputs.extend(package.providers.into_iter().map(|(_, file)| Input::of(file)));
         for generator in package.generators {
@@ -1813,7 +1826,7 @@ fn sources(path: &Path) -> Result<Vec<Input>, String> {
 pub fn test_inputs(path: &Path) -> Result<Vec<Input>, String> {
     let mut inputs = sources(path)?;
     let (companions, roots) = project::test_sources(path, "", None)?;
-    inputs.extend(companions.into_iter().chain(roots).map(|f| Input::at(f.path)));
+    inputs.extend(companions.into_iter().chain(roots).map(Input::listed));
     embedded(&mut inputs);
     Ok(inputs)
 }
@@ -4560,7 +4573,15 @@ fn link_arguments(linker: &str, library: &str) -> Result<Vec<String>, String> {
             return Err(format!("the library {library} does not exist"));
         }
         let dir = path.parent().unwrap_or(Path::new("."));
-        return Ok(vec![library.to_string(), format!("-Wl,-rpath,{}", dir.display())]);
+        // `-Wl` splits on commas; keep the project's directory an opaque
+        // argument instead of letting its name become more linker options.
+        return Ok(vec![
+            library.to_string(),
+            "-Xlinker".into(),
+            "-rpath".into(),
+            "-Xlinker".into(),
+            dir.display().to_string(),
+        ]);
     }
     if library.contains('/') || library.ends_with(".a") {
         if !path.is_file() {
@@ -4755,6 +4776,45 @@ mod tests {
     use std::collections::BTreeSet;
     use std::io::Read;
     use std::time::{Duration, SystemTime};
+
+    /// A shared library's directory stays one argument to the linker, even
+    /// when its name resembles more options in a compiler driver's `-Wl` list.
+    #[test]
+    fn a_shared_library_path_is_one_linker_argument() {
+        let dir = super::temporary("tondo-link,-plugin,other");
+        std::fs::create_dir(&dir).unwrap();
+        let library = dir.join("libnative.so");
+        std::fs::write(&library, []).unwrap();
+        let library = library.display().to_string();
+        assert_eq!(
+            super::link_arguments("cc", &library).unwrap(),
+            [library, "-Xlinker".into(), "-rpath".into(), "-Xlinker".into(), dir.display().to_string(),]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn package_inputs_stay_below_the_directory_that_listed_them() {
+        let base = std::env::temp_dir().join(format!("tondo-package-inputs-{}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let package = base.join("project");
+        let files = ["src/main.to", "src/main_test.to", "tests/check.to", "tondo.toml"];
+        let make = |marker: &str| {
+            std::fs::create_dir_all(package.join("src")).unwrap();
+            std::fs::create_dir(package.join("tests")).unwrap();
+            for name in files {
+                std::fs::write(package.join(name), marker).unwrap();
+            }
+        };
+        make("");
+        let inputs = super::test_inputs(&package).unwrap();
+        assert_eq!(inputs.len(), files.len());
+        std::fs::rename(&package, base.join("original")).unwrap();
+        make("replacement");
+        let read: Vec<_> = inputs.iter().map(|input| input.bytes().unwrap()).collect();
+        std::fs::remove_dir_all(&base).unwrap();
+        assert!(read.iter().all(Vec::is_empty), "{read:?}");
+    }
 
     /// The names an archive's member defines for others, and whether its code
     /// has thread-local variables of the initial-exec model.

@@ -14576,6 +14576,27 @@ that reaches the disk by a path, and holds them to a list that says why: the
 read of `Roots::find` in a live session among them, a file of a program that
 runs here.
 
+## The caller decides whether to fetch a build's sources
+
+A dump can name a repository as well as a file. Git may send credentials
+before it receives anything that the debugger can check. For a dump,
+recording or executable, `tondo source` and `tondo dap` therefore consult
+Git only when started with `--fetch-sources` (toolchain §§7.5 and 7.6). Only the
+user can enable that option in the editor. A workspace or debug request cannot
+turn it on.
+
+An MCP session can handle files from different builds. The person starting
+`tondo mcp` must allow Git with `--fetch-sources`, and the caller must ask
+for it with `fetch_sources` on each `source` call that needs it (toolchain
+§7.9). A request cannot grant the session permission. The server that
+`tondo setup` registers starts without it.
+
+A dump frame can open a local file only if the build listed it. A cached
+file, a dependency checkout and a fresh download all have to match the
+recorded hash. A commit alone cannot identify the contents of a file
+edited before compilation. For a source reference, the debugger serves the
+bytes it checked.
+
 ## The files a package names are read below the package
 
 A package names files the build reads, in its `tondo.toml`: the provider of
@@ -14615,6 +14636,24 @@ those a program embeds through `tondo check` and `tondo run`. A guard reads
 `deps.rs`, `embed.rs`, `templates.rs`, `meta.rs`, `driver.rs` and the cache
 keys' readers for every line that reaches the disk by a path, and holds
 each to a reason.
+
+## Project discovery keeps the package directory open
+
+The compiler reads the files it discovers again when checking the
+build cache or listing the package's API. Reopening the package by
+name could pick up a replacement directory between those steps.
+Each listed source keeps the open package directory and its relative
+name so that those reads stay under the same directory.
+
+This changes the earlier rule for a project with a linked `src`.
+The source and test roots must be directories in the package.
+The manifest and lockfiles, including a script's lockfile, must be
+regular files. Even a link within the package fails for these entries.
+A lock update writes beside the existing file in its open directory.
+
+To share sources, put them in a package and use a path dependency.
+Discovery still skips nested links, and a script named explicitly
+can still be a link (toolchain §§2, 3 and 5).
 
 ## Only the signing has the keys
 
@@ -15175,8 +15214,10 @@ program that the address names, and `curl` reads the schemes it was built
 with. The addresses a dependency may have are a closed list. A `git`
 address is `https://`, `http://`, `ssh://`, `git://` or `file://`,
 `user@host:path`, or the path of a repository of this machine. A `url` is
-`https://`, `http://` or `file://`, and a redirect leads to `https://` or
-`http://` alone. An address or a revision that is empty, starts with `-`
+`https://`, `http://` or `file://`. The original rule also allowed a
+redirect to either HTTP or HTTPS. The later decision on plaintext
+downloads below narrows that rule.
+An address or a revision that is empty, starts with `-`
 or has a control character is refused too. Each is an error at its line
 that says what to write, before any program starts.
 
@@ -24996,3 +25037,47 @@ the turn to the holder. A deadline or cancellation now competes for that
 same wait. The busy timeout still uses machine time (decision 570). A
 recording keeps the lock attempts and clock readings, so a replay can take
 the same path after even an external lock has gone away.
+
+## Passing a write to a child's input
+
+A compressor can have advanced its frame, and a multiWriter can have
+written to one sink, when the next write to a child has to wait. Cutting
+that wait loses bytes that the writer cannot send again. A pool thread
+already finishes the operation. In a recording the task itself does the
+work so the only worker can keep polling the pipe.
+
+The task now defers cancellation and deadlines only while passing that
+write or flush to the child's input (language 11.15). Shutdown releases
+the wait, including a deadline held when shutdown began. Direct writes
+and waits on an `io.pipe` keep their usual cancellation rules. The replay
+test `process_writer_cancel.to` fills a child's pipe and observes the first
+sink before cancelling, then checks the bytes received by the second.
+
+## A library can fail while offering its plugin
+
+The caller of `tondo_plugin_contract` is C. A panic in `@plugin.Export`
+could therefore end the host before it had a plugin to call. The generated
+entry now runs the export under `recover`. The loader gets the message as
+`NotLoaded`. A method call still reports a panic as `Panicked` (standard
+library 14.48).
+
+The contract is a MessagePack array. On failure the entry returns a
+`NotLoaded` record in the same two output parameters. The loader can tell
+the two apart without changing the C signatures. It releases the failure
+through the library's free entry. A foreign library can keep a valid
+contract in static storage. A plugin that runs as a program still sends
+its contract as the first frame.
+
+## A plaintext download needs a known identity
+
+An archive fetched over HTTP cannot establish its own trusted hash.
+The same is true of a branch or tag reached over HTTP or `git://`.
+Require the archive's SHA-256 or the full commit before fetching, from
+the dependency declaration or an existing lock entry for that source.
+A refresh ignores the entry it replaces. Conflicting identities fail
+before reading the package cache.
+
+This narrows the redirects allowed by the earlier decision on dependency
+addresses. An archive can redirect only to HTTPS. Git follows no HTTP
+redirects because its setting cannot restrict them to HTTPS. A moved
+repository needs its new address in the project (toolchain §4.1).

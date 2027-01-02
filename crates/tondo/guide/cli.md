@@ -195,7 +195,7 @@ tondo dump read api.dump events   what it did last, with TONDO_DUMP on
 tondo dump read api.dump find id  where a text is, in values, stacks and contexts
 tondo dump read api.dump tasks    read a dump, as a crash leaves in ~/.cache/tondo/dumps
 tondo dump read api.dump locals   the bindings of a frame; `print user.name` a part
-tondo source lib/x.to --from a.dump  a file as the build had it, from its repository
+tondo source lib/x.to --from a.dump  a file of the build here or in the cache
 tondo dump diff a.dump b.dump     what changed between two dumps of a program
 tondo dump group dumps/           the dumps by the failure they are, the most frequent first
 tondo dump group dumps/ --since v1.2   the failures new after a commit
@@ -229,7 +229,7 @@ tondo dap                         the same for an editor, with the Debug Adapter
 
 ```text
 tondo lsp                         the language server an editor starts
-tondo mcp                         the MCP server an agent starts: see `tondo guide mcp`
+tondo mcp [--fetch-sources]       the MCP server an agent starts: see `tondo guide mcp`
 ```
 
 ## Output for tools

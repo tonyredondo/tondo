@@ -62,7 +62,7 @@ impl Package {
     /// the module of its name, or those of its directory.
     pub fn sources(&self, target: Option<crate::project::Target>) -> Result<(Vec<ProjectFile>, usize), String> {
         match &self.script {
-            Some(file) => Ok((vec![ProjectFile { path: file.clone(), module: vec![self.name.clone()] }], 0)),
+            Some(file) => Ok((vec![ProjectFile::direct(file.clone(), vec![self.name.clone()])], 0)),
             None => crate::project::sources(&self.dir, &self.name, target),
         }
     }
@@ -109,6 +109,16 @@ struct ControlFile {
     path: PathBuf,
 }
 
+impl crate::confined::Root {
+    /// The regular file at `relative`, open to read without following a
+    /// link at its final name. Links in the directories before it remain
+    /// confined to this root.
+    pub(crate) fn open_regular_nofollow(&self, relative: impl AsRef<Path>) -> std::io::Result<std::fs::File> {
+        use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt as _};
+        self.open_file(relative, cap_std::fs::OpenOptions::new().read(true).follow(FollowSymlinks::No))
+    }
+}
+
 impl ControlFile {
     fn below(dir: &Path, name: &str) -> Result<ControlFile, String> {
         Self::at(&dir.join(name))
@@ -116,10 +126,8 @@ impl ControlFile {
 
     fn at(path: &Path) -> Result<ControlFile, String> {
         let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let name = path
-            .file_name()
-            .ok_or_else(|| format!("cannot read {}: it has no file name", path.display()))?
-            .into();
+        let name =
+            path.file_name().ok_or_else(|| format!("cannot read {}: it has no file name", path.display()))?.into();
         let root = crate::confined::Root::open(parent)
             .map_err(|error| format!("cannot read {}: {error}", parent.display()))?;
         Ok(ControlFile { root, name, path: path.to_path_buf() })
@@ -151,7 +159,22 @@ impl ControlFile {
     }
 
     fn write(&self, text: &str) -> std::io::Result<()> {
-        self.root.write_atomically_nofollow(&self.name, text.as_bytes())
+        use std::{borrow::Borrow, io};
+        // Self::at keeps only the last component. Place the new file beside
+        // that name under the same open directory, never at a link's target.
+        let name = self.name.as_os_str();
+        let permissions = match self.root.entry(name) {
+            Ok(found) if found.file_type().is_symlink() => {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "it is a link"));
+            }
+            Ok(found) if !found.is_file() => {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "it is not a regular file"));
+            }
+            Ok(found) => Some(found.permissions()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        crate::confined::write_beside(self.root.borrow(), name, text.as_bytes(), permissions)
     }
 }
 
@@ -848,7 +871,21 @@ impl Resolver<'_> {
             }
             Source::Git { url, reference } => {
                 let pinned = pinned.map(|pin| Commit::new(&pin)).transpose()?;
-                let (commit, dir) = git_checkout(alias, url, reference, pinned)
+                let declared = reference.commit();
+                if let (Some(pin), Some(rev)) = (&pinned, &declared)
+                    && !pin.matches(rev)
+                {
+                    return Err(format!(
+                        "dependency `{alias}`: the lock pins commit {pin}, but the manifest declares {rev}. Run `tondo update {alias}` to use the declared commit"
+                    ));
+                }
+                let expected = pinned.or(declared);
+                if url.is_plaintext() && expected.is_none() {
+                    return Err(format!(
+                        "dependency `{alias}` ({url}): a plaintext `http://` or `git://` repository needs a full commit before it is fetched; write `rev = \"<40 or 64 hexadecimal digits>\"`, or use `https://` or SSH"
+                    ));
+                }
+                let (commit, dir) = git_checkout(alias, url, reference, expected)
                     .map_err(|e| format!("dependency `{alias}` ({url}): {e}"))?;
                 self.used.insert(key, commit.to_string());
                 self.origins
@@ -857,15 +894,21 @@ impl Resolver<'_> {
             }
             Source::Archive { url, sha256 } => {
                 let pinned = pinned.map(|pin| Sha256::new(&pin)).transpose()?;
-                let (hash, dir) = archive(alias, url, pinned.as_ref().or(sha256.as_ref()))
-                    .map_err(|e| format!("dependency `{alias}` ({url}): {e}"))?;
-                if let Some(declared) = sha256
-                    && *declared != hash
+                if let (Some(pin), Some(declared)) = (&pinned, sha256)
+                    && pin != declared
                 {
                     return Err(format!(
-                        "dependency `{alias}`: the archive has SHA-256 {hash}, but tondo.toml declares {declared}"
+                        "dependency `{alias}`: the lock pins SHA-256 {pin}, but the manifest declares {declared}. Run `tondo update {alias}` to use the declared hash"
                     ));
                 }
+                let expected = pinned.as_ref().or(sha256.as_ref());
+                if url.is_plaintext() && expected.is_none() {
+                    return Err(format!(
+                        "dependency `{alias}` ({url}): a plaintext `http://` archive needs a SHA-256 before it is fetched; write `sha256 = \"<64 hexadecimal digits>\"`, or use `https://`"
+                    ));
+                }
+                let (hash, dir) =
+                    archive(alias, url, expected).map_err(|e| format!("dependency `{alias}` ({url}): {e}"))?;
                 self.used.insert(key, hash.to_string());
                 dir
             }
@@ -878,7 +921,7 @@ fn read_lock(path: &Path, text: Option<&str>) -> Result<BTreeMap<String, String>
     let mut pins = BTreeMap::new();
     let Some(text) = text else { return Ok(pins) };
     let invalid = |e: String| format!("{}: {e}; delete it to fetch the dependencies again", path.display());
-    for table in toml::parse(&text).map_err(invalid)? {
+    for table in toml::parse(text).map_err(invalid)? {
         if table.name != "package" {
             continue;
         }
@@ -1017,6 +1060,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nofollow_control_files_refuse_links_and_write_regular_files() {
+        use crate::confined::{
+            Root,
+            confinement::{self, Outside},
+        };
+        let base = std::env::temp_dir().join(format!("tondo-nofollow-control-{}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let layout = confinement::lay_out(&base);
+        let target = layout.outside.join("control.txt");
+        let name = layout.root.join("control.txt");
+        std::fs::write(&target, "outside\n").unwrap();
+        std::os::unix::fs::symlink(&target, &name).unwrap();
+        let before = Outside::take(&layout);
+        let root = Root::open(&layout.root).unwrap();
+        let file = ControlFile::at(&name).unwrap();
+        assert!(root.open_regular_nofollow("control.txt").is_err());
+        assert!(file.write("changed\n").is_err());
+        assert_eq!(Outside::take(&layout), before);
+
+        std::fs::remove_file(&name).unwrap();
+        file.write("inside\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&name).unwrap(), "inside\n");
+        // A target outside the root would fail even on a following open.
+        // An internal link distinguishes the two operations.
+        std::os::unix::fs::symlink("control.txt", layout.root.join("alias")).unwrap();
+        assert!(root.open_regular("alias").is_ok());
+        assert!(root.open_regular_nofollow("alias").is_err());
+        assert!(ControlFile::below(&layout.root, "alias").unwrap().write("changed\n").is_err());
+        assert_eq!(std::fs::read_to_string(name).unwrap(), "inside\n");
+        assert!(confinement::no_temporary_files(&layout.root), "a write left its temporary file");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn package_control_files_refuse_links_and_keep_regular_files() {
         if !cfg!(any(target_os = "linux", target_os = "macos")) {
             return;
@@ -1026,6 +1103,25 @@ mod tests {
         let (project, outside) = (base.join("project"), base.join("outside"));
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
+        // The script itself can be a link. Its lock and the project's
+        // control files must be direct even when their target is local.
+        std::fs::write(project.join("tool.to"), "fn main() {}\n").unwrap();
+        let script = project.join("alias.to");
+        std::os::unix::fs::symlink("tool.to", &script).unwrap();
+        assert!(resolve(&script, None).is_ok());
+        let local = project.join("local");
+        std::fs::write(&local, "").unwrap();
+        for path in [project.join(MANIFEST), project.join(LOCK), script_lock(&script)] {
+            std::os::unix::fs::symlink("local", &path).unwrap();
+            let control = ControlFile::at(&path).unwrap();
+            assert!(control.read().unwrap_err().contains("it is a link"));
+            assert!(control.write("changed").is_err());
+            if path == script_lock(&script) {
+                assert!(resolve(&script, None).err().unwrap().contains("it is a link"));
+            }
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(std::fs::read(&local).unwrap(), b"");
+        }
         let secret = "outside manifest text";
         std::fs::write(outside.join(MANIFEST), secret).unwrap();
         std::os::unix::fs::symlink(outside.join(MANIFEST), project.join(MANIFEST)).unwrap();

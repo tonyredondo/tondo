@@ -193,8 +193,11 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "mcp",
-        usage: &["tondo mcp"],
-        summary: &["serve an agent, with the Model Context Protocol:", "every command above as its tools"],
+        usage: &["tondo mcp [--fetch-sources]"],
+        summary: &[
+            "serve an agent with the Model Context Protocol",
+            "--fetch-sources lets source request Git access for trusted builds",
+        ],
     },
     Command {
         name: "setup",
@@ -212,10 +215,11 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "source",
-        usage: &["tondo source <file> --from <dump|recording|executable> [--line <n>] [--json]"],
+        usage: &["tondo source <file> --from <dump|recording|executable> [--line <n>] [--fetch-sources] [--json]"],
         summary: &[
-            "the file of a build as it was: here if it is the same,",
-            "or from its repository, at the build's commit",
+            "find a build's file here or in the cache",
+            "--fetch-sources allows Git to use your credentials",
+            "with the repositories named by a trusted build",
         ],
     },
     Command {
@@ -277,8 +281,11 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "dap",
-        usage: &["tondo dap [--link <library>]... [--static]"],
-        summary: &["debug for an editor, with the Debug Adapter Protocol"],
+        usage: &["tondo dap [--link <library>]... [--static] [--fetch-sources]"],
+        summary: &[
+            "debug for an editor, with the Debug Adapter Protocol",
+            "--fetch-sources allows Git as in tondo source",
+        ],
     },
     Command {
         name: "dump",

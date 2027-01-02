@@ -70,8 +70,11 @@ trusted, and so does the extension.
   Come From?*, in a replay, the whole chain back to what the program read;
   *Go to When a Condition Holds*, the first or the last time in the run;
   *Compare with Another Moment*, what changed since another probe;
-  a frame in a file that is not here as it was built opens it from its
-  repository, at the build's commit, as if it were here, with breakpoints;
+  frames open local files or verified cached copies. To fetch missing files
+  for a trusted build, enable `tondo.fetchSources` in your user settings
+  before starting the debugger or opening the report. Git may use your
+  credentials with repositories named by the build. Turn this off before
+  opening an unknown build. A workspace cannot enable it.
   *Open Dump Report* shows all a dump says beside the code, with places that
   open, and while it is open a hover says what its frames held;
   *Add a Logpoint to a Running Program* shows what the line of the cursor holds

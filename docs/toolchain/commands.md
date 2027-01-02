@@ -110,15 +110,16 @@ usage:
   tondo doc-test [--edition 0.1] <markdown>            check the examples of a document (as JSON)
   tondo lsp                                            serve an editor: diagnostics, hover, definitions,
                                                        references, rename, completion, highlighting
-  tondo mcp                                            serve an agent, with the Model Context Protocol:
-                                                       every command above as its tools
+  tondo mcp [--fetch-sources]                          serve an agent with the Model Context Protocol
+                                                       --fetch-sources lets source request Git access for trusted builds
   tondo setup [--vsix <file>] [--json]                 set up Claude Code and Codex: the skill, and tondo
                                                        mcp for every project; and the extension of VS Code
                                                        and its kin; checked
   tondo ps [--via <command>] [--json]                  list the running Tondo programs
-  tondo source <file> --from <dump|recording|executable> [--line <n>] [--json]
-                                                       the file of a build as it was: here if it is the same,
-                                                       or from its repository, at the build's commit
+  tondo source <file> --from <dump|recording|executable> [--line <n>] [--fetch-sources] [--json]
+                                                       find a build's file here or in the cache
+                                                       --fetch-sources allows Git to use your credentials
+                                                       with the repositories named by a trusted build
   tondo logpoint <pid|name> <file:line> [<text>] [--if <condition>] [--request <text>] [--dump <file>] [--stop <seconds>] [--max <n>] [--for <seconds>] [--via <command>] [--json]
                                                        what a line of a running program holds as it goes
                                                        by, without stopping it, in any build
@@ -145,7 +146,9 @@ usage:
                                                        with its functions and types as they are now
   tondo reload <pid|name> [--via <command>] [--json]   change a running live build's code to what its
                                                        files say now
-  tondo dap [--link <library>]... [--static]           debug for an editor, with the Debug Adapter Protocol
+  tondo dap [--link <library>]... [--static] [--fetch-sources]
+                                                       debug for an editor, with the Debug Adapter Protocol
+                                                       --fetch-sources allows Git as in tondo source
   tondo dump <pid|name> [--output <path>] [--via <command>] [--json]
                                                        write a dump of a running program: its tasks and
                                                        where they are, its counters, its live memory
